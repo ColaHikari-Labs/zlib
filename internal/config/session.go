@@ -10,6 +10,13 @@ type Session struct {
 	Cookies map[string]string `json:"cookies"`
 	Domain  string            `json:"domain"`
 	Mode    string            `json:"mode,omitempty"`
+	Label   string            `json:"label,omitempty"`
+	Email   string            `json:"email,omitempty"`
+	// Accounts holds every saved account except the active one, which stays in
+	// the fields above. Keeping the active account there means a file written
+	// before accounts existed still loads, and an older binary ignores the
+	// list instead of losing its login.
+	Accounts []Account `json:"accounts,omitempty"`
 }
 
 // SessionPath is where session.json lives, for messages. Loading, saving and
@@ -26,7 +33,11 @@ func LoadSession() (Session, error) {
 		return Session{}, err
 	}
 	var s Session
-	return s, json.Unmarshal(data, &s)
+	if err := json.Unmarshal(data, &s); err != nil {
+		return s, err
+	}
+	s.normalize()
+	return s, nil
 }
 
 // RemoveSession deletes the saved session and reports whether a file existed.

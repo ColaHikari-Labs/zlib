@@ -26,6 +26,7 @@ func finishListTransition(t *testing.T, m shellModel, cmd tea.Cmd) shellModel {
 
 func TestListKindleShortcutDownloadsAndSendsWithoutDialogs(t *testing.T) {
 	isolateConfigHome(t)
+	saveTestDownloadSession(t)
 	dir := t.TempDir()
 	t.Setenv(downloadDirEnvVar, dir)
 	t.Setenv(kindleSMTPPasswordEnv, "fixture-password")
@@ -156,6 +157,7 @@ func TestListKindleShortcutFailureRetryAndUnsupportedFile(t *testing.T) {
 
 func TestListKindleShortcutMissingPasswordAndCancellation(t *testing.T) {
 	isolateConfigHome(t)
+	saveTestDownloadSession(t)
 	t.Setenv(kindleSMTPPasswordEnv, "")
 	t.Setenv(downloadDirEnvVar, t.TempDir())
 	if err := config.SaveKindleConfig(zlib.KindleConfig{To: "reader@kindle.com", From: "sender@example.com", SMTPHost: "smtp.example.com", SMTPPort: 587}); err != nil {

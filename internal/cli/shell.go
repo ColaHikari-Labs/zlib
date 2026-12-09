@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -109,6 +110,7 @@ var shellCommands = []shellCommand{
 	{"most-popular", "Show most popular books"},
 	{"history", "Show download history"},
 	{"profile", "Show account profile and download quota"},
+	{"accounts", "Show the saved accounts"},
 	{"config", configShort},
 	{"theme", "Choose a color theme"},
 	{"doctor", "Find working Z-Library domains"},
@@ -680,6 +682,8 @@ func (m *shellModel) dispatch(value string) tea.Cmd {
 			return nil
 		}
 		return m.open("logout", shellConfirm{title: "Log out?", detail: "Clear the saved session", action: "Log out"})
+	case "accounts":
+		return m.showAccounts()
 	case "theme":
 		return m.open("theme", newThemePicker(configuredThemeName(), themeOverride()))
 	case "config":
@@ -843,17 +847,13 @@ func (m *shellModel) completed() tea.Cmd {
 			page.selectedID = ""
 			page.confirmDownload = false
 			m.previous = page
-			client := page.client
-			if client == nil {
-				var err error
-				client, err = loadClient()
-				if err != nil {
-					m.setError(shellErrorText(err))
-					m.restore()
-					return nil
-				}
+			source, err := loadDownloadSource(nil)
+			if err != nil {
+				m.setError(shellErrorText(err))
+				m.restore()
+				return nil
 			}
-			m.download = newDownloadModel(id, "", client)
+			m.download = newDownloadModel(id, "", source)
 			return m.startSelectedDownload(shortcut)
 		}
 	case historySelectModel:
@@ -864,9 +864,16 @@ func (m *shellModel) completed() tea.Cmd {
 			page.selected = nil
 			page.confirmDownload = false
 			m.previous = page
-			m.download = newDownloadModel(historyCommandID(item), "", page.client)
 			if item.DownloadURL != "" {
 				m.download = historyDirectDownload(item, item.Name, "", page.client)
+			} else {
+				source, err := loadDownloadSource(nil)
+				if err != nil {
+					m.setError(shellErrorText(err))
+					m.restore()
+					return nil
+				}
+				m.download = newDownloadModel(historyCommandID(item), "", source)
 			}
 			return m.startSelectedDownload(shortcut)
 		}
@@ -938,7 +945,7 @@ func (m *shellModel) completed() tea.Cmd {
 		if page.selectedRetry && page.retry {
 			autoKindle := m.download.autoKindle
 			directURL, bookName := m.download.directURL, m.download.bookName
-			m.download = newDownloadModel(m.download.id, m.download.dir, m.download.client)
+			m.download = newDownloadModel(m.download.id, m.download.dir, m.download.source)
 			m.download.autoKindle = autoKindle
 			m.download.directURL, m.download.bookName = directURL, bookName
 			return m.open("download", m.download)
@@ -1052,6 +1059,36 @@ func (m *shellModel) completed() tea.Cmd {
 	return nil
 }
 
+// showAccounts lists the saved accounts as text. Quota needs one request per
+// account, so it stays in `zlib accounts list` rather than a keypress.
+func (m *shellModel) showAccounts() tea.Cmd {
+	session, err := config.LoadSession()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		m.setError("Could not read the saved accounts: " + err.Error())
+		return nil
+	}
+	accounts := session.SavedAccounts()
+	if len(accounts) == 0 {
+		m.openInfo("Accounts", "No saved accounts.\n\nRun /login to add one.")
+		return nil
+	}
+	var b strings.Builder
+	for i, a := range accounts {
+		marker := "  "
+		if i == 0 {
+			marker = "* "
+		}
+		b.WriteString(marker + bookCell(a.DisplayLabel()))
+		if email := strings.TrimSpace(a.Email); email != "" {
+			b.WriteString("  " + bookCell(email))
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("\nDownloads use the account with the most quota left. Remaining quota: run `zlib accounts list` in a terminal.")
+	m.openInfo("Accounts", b.String())
+	return nil
+}
+
 // canRefine reports whether Ctrl+F reopens search filters on the current page.
 // Only search results have filters; Favorites, the feeds and History do not.
 func (m shellModel) canRefine() bool {
@@ -1098,7 +1135,7 @@ func shellLogin(ctx context.Context, fields []formField) shellText {
 	if err = ctx.Err(); err != nil {
 		return shellText{err: err}
 	}
-	err = config.SaveSession(config.Session{Cookies: c.Cookies(), Domain: c.Domain(), Mode: string(zlib.ClientModeEAPI)})
+	_, err = saveAccount(config.Account{Email: fields[0].value, Cookies: c.Cookies(), Domain: c.Domain(), Mode: string(zlib.ClientModeEAPI)})
 	if err == nil {
 		_ = rememberLoginEmail(fields[0].value)
 	}

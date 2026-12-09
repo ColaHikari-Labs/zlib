@@ -46,6 +46,15 @@ Create the destination directory first. `--dir` expands a leading `~`; without
 the flag, zlib uses `ZLIB_DOWNLOAD_DIR`, then the current directory. See
 [download settings](configuration.md#download-settings) to save a default.
 
+With more than one [saved account](configuration.md#multiple-accounts), a
+download starts on the account with the most daily quota left and continues on
+the next account when one runs out. `--account` spends a specific account
+instead:
+
+```sh
+zlib download "id:hash" --account work
+```
+
 Press `Ctrl+C` to cancel a download; the CLI removes the incomplete file.
 After [Kindle setup](kindle.md), add `--send-to-kindle` to send the downloaded file.
 After [WeRead login](weread.md), add `--send-to-weread` to import it into WeRead.
@@ -123,9 +132,22 @@ zlib profile --json
 zlib logout
 ```
 
-`profile` shows account details and daily download quota. JSON output excludes
-authentication keys but includes personal account fields; keep it private.
-`logout` removes the saved session.
+`profile` shows account details and daily download quota of the active account.
+JSON output excludes authentication keys but includes personal account fields;
+keep it private. `logout` removes the saved session, every account included.
+
+```sh
+zlib accounts
+zlib accounts list --json
+zlib accounts add
+zlib accounts use work
+zlib accounts remove work
+```
+
+`accounts` lists the saved accounts with their remaining downloads and marks the
+active one. `add` signs in to another account with the same flags as
+`zlib login`, and `use` changes which account the non-download commands use. See
+[multiple accounts](configuration.md#multiple-accounts).
 
 ```sh
 zlib theme

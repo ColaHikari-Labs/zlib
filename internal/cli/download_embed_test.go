@@ -171,7 +171,7 @@ func runEmbedDownload(t *testing.T, srv *httptest.Server, noEmbed bool) (downloa
 			t.Fatal(err)
 		}
 	}
-	m := newDownloadModel("42:abc", dir, client)
+	m := newDownloadModel("42:abc", dir, oneAccount{client: client})
 	var runErr error
 	stdout, stderr := captureOutput(t, func() { runErr = runDownload(m, deliveries{}, cmd) })
 	if runErr != nil {

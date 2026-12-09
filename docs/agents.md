@@ -82,6 +82,7 @@ zlib history --json --page 1
 zlib recommended --json
 zlib most-popular --json
 zlib profile --json
+zlib accounts list --json
 zlib doctor --json
 ```
 

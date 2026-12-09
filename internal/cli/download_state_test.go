@@ -62,7 +62,8 @@ func downloadEventMsg(ev downloadEvent) tea.Msg {
 	case eventEsc:
 		return tea.KeyPressMsg{Code: tea.KeyEscape}
 	case eventFetched:
-		return fetchDoneMsg{book: zlib.Book{DownloadURL: "https://example.test/book.epub", Name: "Book"}}
+		book := zlib.Book{DownloadURL: "https://example.test/book.epub", Name: "Book"}
+		return fetchDoneMsg{book: book, attempt: singleAttempt{client: zlib.NewClient(), book: book}}
 	case eventDone:
 		return downloadDoneMsg{path: "book.epub", size: 1}
 	default:
@@ -91,7 +92,7 @@ func checkDownloadSequence(t *testing.T, seq []downloadEvent) {
 	t.Helper()
 	// A client that is not logged in fails the transfer at once, so a
 	// started goroutine never touches the network.
-	m := newDownloadModel("42", t.TempDir(), zlib.NewClient())
+	m := newDownloadModel("42", t.TempDir(), oneAccount{client: zlib.NewClient()})
 	want := downloadModelState{state: stateFetching}
 	defer func() {
 		if m.cancel != nil {

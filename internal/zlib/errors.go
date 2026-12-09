@@ -17,6 +17,10 @@ var (
 	ErrPhraseMinWords = errors.New("zlibrary: phrase search requires at least 2 words")
 	ErrUnsupported    = errors.New("zlibrary: feature unavailable in EAPI")
 	ErrDownloadFailed = errors.New("zlibrary: download failed")
+	// ErrDailyLimit is returned when an account has spent its daily download
+	// quota. The download pool answers it by retrying the same book with
+	// another saved account.
+	ErrDailyLimit = errors.New("zlibrary: no daily download quota left")
 	// ErrSMTPSend wraps every failure to deliver a Send-to-Kindle email after
 	// the message was built, so the CLI can show the SMTP cause verbatim.
 	ErrSMTPSend = errors.New("zlibrary: smtp send failed")

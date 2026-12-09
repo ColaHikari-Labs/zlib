@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/heartleo/zlib/internal/config"
 	zlib "github.com/heartleo/zlib/internal/zlib"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -49,6 +50,15 @@ func withDemoMCPFixtures(t *testing.T) {
 
 	server := newDemoServer()
 	t.Cleanup(server.Close)
+	// Downloads now pick accounts from the saved session, so the fixture
+	// saves one that points at the demo server.
+	if err := config.SaveSession(config.Session{
+		Cookies: map[string]string{"remix_userid": "1", "remix_userkey": "demo"},
+		Domain:  server.URL,
+		Mode:    string(zlib.ClientModeEAPI),
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	prevLoad := loadClient
 	loadClient = func() (*zlib.Client, error) {
