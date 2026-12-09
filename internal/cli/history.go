@@ -49,7 +49,11 @@ var historyCmd = &cobra.Command{
 				return err
 			}
 			if item.DownloadURL == "" {
-				return runDownload(newDownloadModel(historyCommandID(item), dir, c), deliver, cmd)
+				source, err := loadDownloadSource(cmd)
+				if err != nil {
+					return err
+				}
+				return runDownload(newDownloadModel(historyCommandID(item), dir, source), deliver, cmd)
 			}
 
 			bookName := item.Name
@@ -74,7 +78,11 @@ var historyCmd = &cobra.Command{
 			}
 			item := hm.selected
 			if item.DownloadURL == "" {
-				model := newDownloadModel(historyCommandID(*item), dir, c)
+				source, err := loadDownloadSource(cmd)
+				if err != nil {
+					return err
+				}
+				model := newDownloadModel(historyCommandID(*item), dir, source)
 				model.autoKindle = hm.kindleShortcut
 				return runDownload(model, deliver, cmd)
 			}

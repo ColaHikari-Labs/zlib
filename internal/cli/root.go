@@ -104,6 +104,7 @@ func formatCLIError(err error) string {
 		return colorRed(symbolError) + " Cancelled"
 	}
 	var delivery *deliveryError
+	var exhausted *accountsExhaustedError
 	if hint := wereadErrorHint(err, wereadLoginCLI); hint != "" {
 		return prefix + " " + safeText(err.Error()) + ". " + hint
 	}
@@ -116,6 +117,11 @@ func formatCLIError(err error) string {
 		return prefix + " not logged in. Run `zlib login` first."
 	case errors.Is(err, zlib.ErrSessionExpired):
 		return prefix + " the saved session expired or was revoked. Run `zlib login` to sign in again."
+	case errors.As(err, &exhausted):
+		// The pool's message already names each account and why it failed.
+		return prefix + " no saved account could download:\n" + safeText(exhausted.Error()) + "\nSign in to another account with `zlib login`, or wait for the daily reset."
+	case errors.Is(err, zlib.ErrDailyLimit):
+		return prefix + " " + safeText(err.Error()) + ". Sign in to another account with `zlib login`, or wait for the daily reset."
 	case errors.Is(err, zlib.ErrBotProtection):
 		return prefix + " " + safeText(err.Error()) + ". This mirror is behind DiamWall; run `zlib doctor` and set ZLIB_DOMAIN to a reachable domain."
 	}
@@ -214,6 +220,7 @@ func init() {
 	rootCmd.AddCommand(recommendedCmd)
 	rootCmd.AddCommand(mostPopularCmd)
 	rootCmd.AddCommand(downloadCmd)
+	rootCmd.AddCommand(accountsCmd)
 	rootCmd.AddCommand(profileCmd)
 	rootCmd.AddCommand(doctorCmd)
 	rootCmd.AddCommand(kindleCmd)

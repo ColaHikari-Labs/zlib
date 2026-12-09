@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/heartleo/zlib/internal/config"
 	"github.com/heartleo/zlib/internal/weread"
 	zlib "github.com/heartleo/zlib/internal/zlib"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -173,6 +174,27 @@ func loadMCPClient(ctx context.Context) (*zlib.Client, error) {
 		zlib.WithTransportFrom(source)(c)
 	}
 	return c, nil
+}
+
+// loadMCPSource builds the download source for one tool call. The session is
+// reloaded every time, so an account signed in elsewhere is used without a
+// restart, and the server's shared transport goes on every account client.
+func loadMCPSource(ctx context.Context) (downloadSource, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	session, err := config.LoadSession()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("could not read %s: %w", config.SessionPath(), err)
+	}
+	source := mcpOptions(ctx).transportSource
+	return sourceFromSession(session, func(a config.Account) *zlib.Client {
+		c := accountClient(a)
+		if source != nil {
+			zlib.WithTransportFrom(source)(c)
+		}
+		return c
+	})
 }
 
 type mcpEmptyInput struct{}
@@ -709,14 +731,15 @@ func handleMCPDownloadBook(ctx context.Context, req *mcp.CallToolRequest, in mcp
 	if id == "" {
 		return nil, downloadResult{}, errors.New("id must not be empty (expected id:hash)")
 	}
-	c, err := loadMCPClient(ctx)
+	source, err := loadMCPSource(ctx)
 	if err != nil {
 		return nil, downloadResult{}, formatMCPError(err)
 	}
-	book, err := c.FetchBookContext(ctx, id)
+	attempt, err := source.Start(ctx, id)
 	if err != nil {
 		return nil, downloadResult{}, formatMCPError(fmt.Errorf("failed to fetch book: %w", err))
 	}
+	book := attempt.Book()
 	if book.DownloadURL == "" {
 		return nil, downloadResult{}, fmt.Errorf("no download URL available for book %s", safeText(id))
 	}
@@ -730,7 +753,7 @@ func handleMCPDownloadBook(ctx context.Context, req *mcp.CallToolRequest, in mcp
 	}
 
 	progressFn := mcpDownloadProgressReporter(ctx, req, book.Name)
-	dl, err := c.DownloadWithContext(ctx, book.DownloadURL, dir, progressFn)
+	dl, err := attempt.Download(ctx, dir, progressFn)
 	if err != nil {
 		return nil, downloadResult{}, formatMCPError(err)
 	}

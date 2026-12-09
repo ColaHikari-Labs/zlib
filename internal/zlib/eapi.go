@@ -259,7 +259,41 @@ func (c *Client) eapiRequest(ctx context.Context, method, path string, values ur
 	if path != eapiLoginPath && cookies["remix_userkey"] != "" && isEAPISessionRejection(responseBody) {
 		return nil, ErrSessionExpired
 	}
+	// An exhausted daily quota is the one rejection the download pool can fix
+	// by trying another account, so it gets its own sentinel. The message is
+	// kept: search and profile show it verbatim.
+	if message, ok := eapiDailyLimit(responseBody); ok {
+		return nil, dailyLimitError{message: message}
+	}
 	return responseBody, nil
+}
+
+// dailyLimitError unwraps to ErrDailyLimit and keeps the server's wording.
+type dailyLimitError struct{ message string }
+
+func (e dailyLimitError) Error() string { return ErrDailyLimit.Error() + ": " + e.message }
+func (e dailyLimitError) Unwrap() error { return ErrDailyLimit }
+
+// eapiDailyLimit reports whether body is the envelope EAPI answers when the
+// account has no download quota left, returning the server's message. The
+// wording varies by endpoint ("Daily download limit reached", "You have
+// reached today's download limit"), so both "daily"/"today" and "limit" must
+// appear; error text is the only signal the envelope carries.
+func eapiDailyLimit(body []byte) (string, bool) {
+	var envelope struct {
+		Success *int   `json:"success"`
+		Error   string `json:"error"`
+	}
+	if err := decodeEAPIJSON(body, &envelope); err != nil || envelope.Success == nil || *envelope.Success != 0 {
+		return "", false
+	}
+	message := strings.TrimSpace(envelope.Error)
+	lower := strings.ToLower(message)
+	if !strings.Contains(lower, "limit") ||
+		!(strings.Contains(lower, "daily") || strings.Contains(lower, "today")) {
+		return "", false
+	}
+	return message, true
 }
 
 // isEAPISessionRejection reports whether body is the envelope EAPI returns

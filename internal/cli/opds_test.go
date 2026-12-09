@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/heartleo/zlib/internal/config"
 	zlib "github.com/heartleo/zlib/internal/zlib"
 )
 
@@ -79,6 +80,15 @@ func opdsFixture(t *testing.T, cfg opdsConfig) (origin string, upstream *atomic.
 		c := zlib.NewClient(zlib.WithDomain(mirror.URL))
 		c.SetCookies(map[string]string{"remix_userid": "1", "remix_userkey": "demo"})
 		return c, nil
+	}
+	// Downloads read the account from the session, so point it at the mirror
+	// that counts upstream requests.
+	if err := config.SaveSession(config.Session{
+		Cookies: map[string]string{"remix_userid": "1", "remix_userkey": "demo"},
+		Domain:  mirror.URL,
+		Mode:    string(zlib.ClientModeEAPI),
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	transport := zlib.NewClient()
@@ -448,6 +458,13 @@ func TestOPDSErrorsNeverLeakURLs(t *testing.T) {
 		c := zlib.NewClient(zlib.WithDomain(deadURL))
 		c.SetCookies(map[string]string{"remix_userid": "1", "remix_userkey": "demo"})
 		return c, nil
+	}
+	if err := config.SaveSession(config.Session{
+		Cookies: map[string]string{"remix_userid": "1", "remix_userkey": "demo"},
+		Domain:  deadURL,
+		Mode:    string(zlib.ClientModeEAPI),
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	for _, path := range []string{"/recommended", "/search?q=dune", "/download/1/a.epub"} {

@@ -33,11 +33,11 @@ var downloadCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := loadClient()
+		source, err := loadDownloadSource(cmd)
 		if err != nil {
 			return err
 		}
-		return runDownload(newDownloadModel(args[0], dir, c), deliveryFlags(cmd), cmd)
+		return runDownload(newDownloadModel(args[0], dir, source), deliveryFlags(cmd), cmd)
 	},
 }
 
@@ -191,20 +191,21 @@ func runDownloadProgram(m downloadModel) (downloadModel, error) {
 // transfer, so the library can clean up its partial file before the command
 // exits.
 func (m downloadModel) runPlain(status io.Writer) (downloadModel, error) {
-	downloadURL, name := m.directURL, m.bookName
-	var book zlib.Book
-	if downloadURL == "" {
+	attempt := m.direct
+	if attempt == nil {
 		var err error
-		book, err = m.client.FetchBook(m.id)
+		attempt, err = m.source.Start(context.Background(), m.id)
 		if err != nil {
 			return m, fmt.Errorf("failed to fetch book: %w", err)
 		}
-		if book.DownloadURL == "" {
-			return m, fmt.Errorf("no download URL available for book %s", m.id)
-		}
-		downloadURL, name = book.DownloadURL, book.Name
 	}
-	m.bookName = name
+	book := attempt.Book()
+	if book.DownloadURL == "" {
+		return m, fmt.Errorf("no download URL available for book %s", m.id)
+	}
+	if book.Name != "" {
+		m.bookName = book.Name
+	}
 
 	// Trap Ctrl+C only for the transfer; during the fetch it still exits
 	// immediately, since nothing has been written yet.
@@ -212,9 +213,9 @@ func (m downloadModel) runPlain(status io.Writer) (downloadModel, error) {
 	defer stop()
 
 	// The title comes from the server; bookCell strips control sequences.
-	fmt.Fprintf(status, "Downloading: %s\n", bookCell(name))
+	fmt.Fprintf(status, "Downloading: %s\n", bookCell(m.bookName))
 	progress := plainProgress{w: status}
-	result, err := m.client.DownloadWithContext(ctx, downloadURL, m.dir, progress.report)
+	result, err := attempt.Download(ctx, m.dir, progress.report)
 	if err != nil {
 		if ctx.Err() != nil {
 			m.state = stateCancelled
@@ -279,6 +280,7 @@ func init() {
 	addDestDirFlag(downloadCmd)
 	addDeliveryFlags(downloadCmd)
 	downloadCmd.Flags().Bool("json", false, "Print the saved file as JSON; progress goes to stderr")
+	downloadCmd.Flags().String("account", "", "Download with one saved account (see `zlib accounts list`)")
 }
 
 // — bubbletea model —
@@ -300,10 +302,14 @@ func (m downloadModel) inFlight() bool {
 }
 
 type downloadModel struct {
-	width, height  int
-	id             string
-	dir            string
-	client         *zlib.Client
+	width, height int
+	id            string
+	dir           string
+	// source starts a download over the saved accounts. A direct URL carries
+	// its own attempt instead: the signed link belongs to the account that
+	// produced it.
+	source         downloadSource
+	direct         downloadAttempt
 	state          downloadState
 	bookName       string
 	directURL      string // set to skip fetch and download immediately
@@ -339,7 +345,10 @@ type downloadModel struct {
 
 const downloadProgressInterval = 66 * time.Millisecond
 
-type fetchDoneMsg struct{ book zlib.Book }
+type fetchDoneMsg struct {
+	book    zlib.Book
+	attempt downloadAttempt
+}
 type progressMsg struct{ written, total int64 }
 type downloadDoneMsg struct {
 	path     string
@@ -348,7 +357,7 @@ type downloadDoneMsg struct {
 }
 type errMsg struct{ err error }
 
-func newDownloadModel(id, dir string, c *zlib.Client) downloadModel {
+func newDownloadModel(id, dir string, source downloadSource) downloadModel {
 	s := spinner.New()
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(currentTheme.Accent)
@@ -364,17 +373,20 @@ func newDownloadModel(id, dir string, c *zlib.Client) downloadModel {
 	return downloadModel{
 		id:       id,
 		dir:      dir,
-		client:   c,
+		source:   source,
 		spinner:  s,
 		progress: p,
 	}
 }
 
 // newDirectDownloadModel skips the fetch phase and downloads from a known URL.
+// The client stays the account that signed the URL, so the attempt is built
+// here instead of going through a pool.
 func newDirectDownloadModel(bookName, downloadURL, dir string, c *zlib.Client) downloadModel {
-	m := newDownloadModel("", dir, c)
+	m := newDownloadModel("", dir, nil)
 	m.bookName = bookName
 	m.directURL = downloadURL
+	m.direct = singleAttempt{client: c, book: zlib.Book{DownloadURL: downloadURL, Name: bookName}}
 	return m
 }
 
@@ -384,22 +396,23 @@ func (m downloadModel) Init() tea.Cmd {
 	}
 	if m.directURL != "" {
 		// Emit a synthetic fetchDoneMsg to skip the HTTP fetch.
-		book := zlib.Book{DownloadURL: m.directURL, Name: m.bookName}
-		return func() tea.Msg { return fetchDoneMsg{book} }
+		attempt := m.direct
+		return func() tea.Msg { return fetchDoneMsg{book: attempt.Book(), attempt: attempt} }
 	}
 	return tea.Batch(m.spinner.Tick, m.fetchCmd())
 }
 
 func (m downloadModel) fetchCmd() tea.Cmd {
 	return func() tea.Msg {
-		book, err := m.client.FetchBook(m.id)
+		attempt, err := m.source.Start(context.Background(), m.id)
 		if err != nil {
 			return errMsg{fmt.Errorf("failed to fetch book: %w", err)}
 		}
+		book := attempt.Book()
 		if book.DownloadURL == "" {
 			return errMsg{fmt.Errorf("no download URL available for book %s", m.id)}
 		}
-		return fetchDoneMsg{book}
+		return fetchDoneMsg{book: book, attempt: attempt}
 	}
 }
 
@@ -446,7 +459,7 @@ func (m downloadModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			var last time.Time
-			result, err := m.client.DownloadWithContext(ctx, msg.book.DownloadURL, m.dir, func(w, t int64) {
+			result, err := msg.attempt.Download(ctx, m.dir, func(w, t int64) {
 				// Reads arrive per buffer; redraw at most ~15 times a second.
 				if now := time.Now(); now.Sub(last) >= downloadProgressInterval || (t > 0 && w >= t) {
 					last = now

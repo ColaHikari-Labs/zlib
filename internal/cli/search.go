@@ -49,7 +49,11 @@ var searchCmd = &cobra.Command{
 			}
 			deliver := deliveryFlags(cmd)
 
-			model := newDownloadModel(selected.selectedID, dir, c)
+			source, err := loadDownloadSource(cmd)
+			if err != nil {
+				return err
+			}
+			model := newDownloadModel(selected.selectedID, dir, source)
 			model.autoKindle = selected.kindleShortcut
 			return runDownload(model, deliver, cmd)
 		}

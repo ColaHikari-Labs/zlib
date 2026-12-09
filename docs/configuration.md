@@ -246,4 +246,13 @@ file does not contain the SMTP password; the CLI reads it from `ZLIB_SMTP_PWD`.
 with `zlib weread logout` or the WeRead account page. WeRead requests ignore
 `ZLIB_PROXY`; set `ZLIB_WEREAD_PROXY` to route them.
 
+### Multiple accounts
+
+`session.json` holds one active account in its top-level `cookies`, `domain` and
+`mode` fields, plus `label`, `email`, and an `accounts` list with every other
+saved account. `zlib accounts list` shows the pool and `zlib accounts use`
+changes the active account. Downloads choose an account that still has daily
+quota and move to the next one when it runs out, so the file holds the cookies
+of every account you added: keep it private.
+
 Interactive downloads show the destination before starting. Choose **Skip** (the default) or press Esc to keep it. Choose **Change directory** to enter a path; Ctrl+B opens the directory browser, Enter opens a folder, and Space selects it. The change applies only to that download. Ctrl+C cancels. An explicit `--dir` or non-interactive execution skips this prompt. Without `--dir` or `ZLIB_DOWNLOAD_DIR`, downloads still use the working directory.

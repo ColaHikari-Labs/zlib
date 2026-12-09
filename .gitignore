@@ -40,6 +40,8 @@ bin/
 *.env
 *.yaml
 !.goreleaser.yaml
+# OpenSpec keeps its config and change metadata in YAML.
+!openspec/**/*.yaml
 CLAUDE.md
 /zlib
 

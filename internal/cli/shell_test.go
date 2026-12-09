@@ -144,6 +144,7 @@ func TestShellNoticeAppearsOverCommandDialog(t *testing.T) {
 
 func TestShellDownloadReturnsToSelectedBook(t *testing.T) {
 	isolateConfigHome(t)
+	saveTestDownloadSession(t)
 	m := newShellModel()
 	list := newBookFeedSelectModel("Recommended", nil)
 	list.state = searchStateResults

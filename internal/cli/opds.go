@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/heartleo/zlib/internal/config"
 	zlib "github.com/heartleo/zlib/internal/zlib"
 	"github.com/spf13/cobra"
 )
@@ -260,6 +261,20 @@ func (s *opdsServer) client() (*zlib.Client, error) {
 	return c, nil
 }
 
+// source is the download source for one request: the pool of saved accounts,
+// carrying this server's shared transport.
+func (s *opdsServer) source() (downloadSource, error) {
+	session, err := config.LoadSession()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return sourceFromSession(session, func(a config.Account) *zlib.Client {
+		c := accountClient(a)
+		zlib.WithTransportFrom(s.transport)(c)
+		return c
+	})
+}
+
 // writeXML marshals v with the declaration and content type the OPDS clients
 // expect.
 func (s *opdsServer) writeXML(w http.ResponseWriter, contentType string, v any) {
@@ -457,21 +472,21 @@ func (s *opdsServer) download(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid book reference", http.StatusBadRequest)
 		return
 	}
-	c, err := s.client()
+	source, err := s.source()
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
 	}
-	book, err := c.FetchBookContext(r.Context(), ref)
+	attempt, err := source.Start(r.Context(), ref)
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
 	}
-	if book.DownloadURL == "" {
+	if attempt.Book().DownloadURL == "" {
 		s.fail(w, http.StatusNotFound, errors.New("no download link for this book"))
 		return
 	}
-	stream, err := c.OpenDownload(r.Context(), book.DownloadURL)
+	stream, err := attempt.Open(r.Context())
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
