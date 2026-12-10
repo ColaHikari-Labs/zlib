@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/heartleo/zlib/internal/config"
 	zlib "github.com/heartleo/zlib/internal/zlib"
 )
 
@@ -154,8 +155,8 @@ func TestDoctorSelectionSkipsADemotedRememberedDomain(t *testing.T) {
 	}
 }
 
-// A demoted host that still answers is the selection, because probing it is
-// what SelectDomain does; the report keeps the mark on it rather than hiding it.
+// An unmarked healthy answer outranks a demoted one that also answers, and the
+// demoted host keeps both its reason and its mark.
 func TestDoctorSelectionKeepsTheMarkOnAnAnsweringHost(t *testing.T) {
 	clearDomainEnvironment(t)
 	choice := runDomain{Domain: "https://z-lib.gd", Remembered: true}
@@ -166,11 +167,40 @@ func TestDoctorSelectionKeepsTheMarkOnAnAnsweringHost(t *testing.T) {
 	demotions := map[string]time.Time{"z-lib.gd": time.Now()}
 
 	selection := doctorSelectionFor(choice, checks, demotions)
-	if !strings.HasPrefix(selection.Line, "Selection: z-lib.gd · automatic (pool), first healthy answer") {
-		t.Fatalf("selection line = %q, want the probed first healthy answer", selection.Line)
+	want := "Selection: z-lib.gl · automatic (pool), first healthy answer" +
+		" · z-lib.gd: " + string(zlib.DomainReasonDemoted)
+	if selection.Line != want {
+		t.Fatalf("selection line = %q, want %q", selection.Line, want)
 	}
 	if selection.Reasons["https://z-lib.gd"] != zlib.DomainReasonDemoted {
 		t.Fatalf("reason for the answering demoted host = %q, want the mark kept", selection.Reasons["https://z-lib.gd"])
+	}
+	table := ansi.Strip(doctorTable(selection, checks))
+	if !strings.Contains(table, "z-lib.gd") || !strings.Contains(table, string(zlib.DomainReasonDemoted)) {
+		t.Fatalf("doctor table lost the demotion reason:\n%s", table)
+	}
+}
+
+// A saved domain the pool no longer offers decides nothing, so doctor must not
+// name it as remembered: the line says it is out of the pool and reports the
+// answer a run would take instead.
+func TestDoctorSelectionNamesADomainThePoolDropped(t *testing.T) {
+	clearDomainEnvironment(t)
+	choice := startDomain(config.Session{Domain: "https://removed.example"})
+	if choice.Domain != "" || choice.Retired != "https://removed.example" {
+		t.Fatalf("startDomain() = %+v, want the dropped domain retired", choice)
+	}
+	checks := []zlib.DomainCheck{
+		{Domain: "https://z-lib.gl", Status: zlib.DomainStatusHealthy, ZLibEAPI: true},
+	}
+	selection := doctorSelectionFor(choice, checks, nil)
+	want := "Selection: z-lib.gl · automatic (pool) · removed.example: no longer in the pool"
+	if selection.Line != want {
+		t.Fatalf("selection line = %q, want %q", selection.Line, want)
+	}
+	table := ansi.Strip(doctorTable(selection, checks))
+	if !strings.Contains(table, string(zlib.DomainReasonSelected)) {
+		t.Fatalf("doctor table lost the selected answer:\n%s", table)
 	}
 }
 

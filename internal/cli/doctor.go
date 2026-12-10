@@ -87,12 +87,7 @@ func doctorSelectionFor(choice runDomain, checks []zlib.DomainCheck, demotions m
 		mode = "automatic (pool), first healthy answer"
 	}
 	if chosen == "" {
-		for _, check := range checks {
-			if domainCheckAvailable(check) {
-				chosen = check.Domain
-				break
-			}
-		}
+		chosen = firstUsableDomain(checks, demotions)
 	}
 	selection := doctorSelection{Reasons: map[string]zlib.DomainReason{}}
 	if chosen != "" {
@@ -114,6 +109,11 @@ func doctorSelectionFor(choice runDomain, checks []zlib.DomainCheck, demotions m
 		selection.Reasons[probed] = zlib.DomainReasonDemoted
 		line += " · " + domainHostName(probed) + ": " + string(zlib.DomainReasonDemoted)
 	}
+	if choice.Retired != "" {
+		// The saved domain is not a candidate any more, so a run never starts
+		// there; say so instead of letting a reader assume it is still in play.
+		line += " · " + domainHostName(choice.Retired) + ": no longer in the pool"
+	}
 
 	for _, check := range checks {
 		if check.Domain == chosen || check.Domain == probed {
@@ -130,8 +130,9 @@ func doctorSelectionFor(choice runDomain, checks []zlib.DomainCheck, demotions m
 		}
 		selection.Reasons[check.Domain] = reason
 		// The page lists only usable domains, so an unusable one would vanish
-		// without a word; the line explains it on both surfaces instead.
-		if !domainCheckAvailable(check) {
+		// without a word; the line explains it on both surfaces instead. A
+		// demoted one ranks behind the rest, so the line names that too.
+		if !zlib.DomainCheckUsable(check) || zlib.DomainDemoted(demotions, check.Domain) {
 			line += " · " + domainHostName(check.Domain) + ": " + string(reason)
 		}
 	}
@@ -139,9 +140,24 @@ func doctorSelectionFor(choice runDomain, checks []zlib.DomainCheck, demotions m
 	return selection
 }
 
-// domainCheckAvailable mirrors doctor's own notion of an available domain.
-func domainCheckAvailable(check zlib.DomainCheck) bool {
-	return len(availableDomains([]zlib.DomainCheck{check})) == 1
+// firstUsableDomain is the answer SelectDomain would take from these probe
+// results: the first usable unmarked candidate in pool order, and a demoted one
+// only when no unmarked candidate answered.
+func firstUsableDomain(checks []zlib.DomainCheck, demotions map[string]time.Time) string {
+	demoted := ""
+	for _, check := range checks {
+		if !zlib.DomainCheckUsable(check) {
+			continue
+		}
+		if zlib.DomainDemoted(demotions, check.Domain) {
+			if demoted == "" {
+				demoted = check.Domain
+			}
+			continue
+		}
+		return check.Domain
+	}
+	return demoted
 }
 
 // domainHostName is an origin the way a person reads it.
@@ -204,21 +220,16 @@ func checkAvailableDomains(ctx context.Context, candidates []string, proxy strin
 // variable so a test can feed a mixed set of results without a network.
 var probeDomainChecks = zlib.ProbeDomainsWithOptions
 
+// availableDomains is what doctor lists and what --json carries. It asks the
+// same question a run asks (DomainCheckUsable) rather than a stricter one, so
+// doctor cannot hide a domain the next command will use.
 func availableDomains(results []zlib.DomainCheck) []zlib.DomainCheck {
 	available := make([]zlib.DomainCheck, 0, len(results))
 	for _, result := range results {
 		// Healthy by status is not enough: a host can answer 200 with "{}".
-		if result.Status != zlib.DomainStatusHealthy || !result.ZLibEAPI {
-			continue
+		if zlib.DomainCheckUsable(result) {
+			available = append(available, result)
 		}
-		finalURL, err := url.Parse(result.FinalURL)
-		if err != nil || finalURL.Host == "" {
-			continue
-		}
-		if _, err := parseAllowedDomain(finalURL.Scheme + "://" + finalURL.Host); err != nil {
-			continue
-		}
-		available = append(available, result)
 	}
 	return available
 }

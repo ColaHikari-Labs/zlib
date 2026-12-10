@@ -25,10 +25,12 @@ func TestAvailableDomains(t *testing.T) {
 		{Domain: "https://z-lib.gd", Status: zlib.DomainStatusHealthy, FinalURL: "https://z-lib.gd/eapi/info/domains", ZLibEAPI: true},
 		{Domain: "https://challenge.example", Status: zlib.DomainStatusChallenged},
 		{Domain: "https://blocked.example", Status: zlib.DomainStatusDiamWallBlocked},
+		// A healthy EAPI answer counts wherever it landed: this is the same
+		// question a run asks, so doctor cannot hide a domain a command uses.
 		{Domain: "https://hop.example", Status: zlib.DomainStatusHealthy, FinalURL: "https://untrusted.example/eapi/info/domains", ZLibEAPI: true},
 	}
 	got := availableDomains(results)
-	if len(got) != 1 || got[0].Domain != "https://z-lib.gd" {
+	if len(got) != 2 || got[0].Domain != "https://z-lib.gd" || got[1].Domain != "https://hop.example" {
 		t.Fatalf("availableDomains() = %+v", got)
 	}
 	if got := availableDomains(nil); got == nil || len(got) != 0 {

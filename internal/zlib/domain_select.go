@@ -84,9 +84,10 @@ type DomainSelectOptions struct {
 
 // SelectDomain chooses the domain a run should start on. A remembered pool
 // member wins with no probe; otherwise the pool is probed concurrently and the
-// first usable answer in pool order wins, after a short grace window for the
-// candidates ahead of it. When nothing is usable it returns an error wrapping
-// ErrDomainPoolExhausted with one check per candidate.
+// first usable unmarked answer in pool order wins, after a short grace window
+// for the candidates ahead of it. A demoted answer is chosen only when no
+// unmarked candidate answered. When nothing is usable it returns an error
+// wrapping ErrDomainPoolExhausted with one check per candidate.
 func SelectDomain(ctx context.Context, opts DomainSelectOptions) (DomainSelection, error) {
 	pool := normalizeDomainPool(opts.Pool)
 	selection := DomainSelection{Checks: make([]DomainCheck, len(pool))}
@@ -137,10 +138,14 @@ func SelectDomain(ctx context.Context, opts DomainSelectOptions) (DomainSelectio
 	}()
 
 	checks := make(map[int]DomainCheck, len(pool))
-	healthy := -1
+	// best is the answer the selection prefers: the first usable unmarked
+	// candidate in pool order, or — only while no unmarked candidate answered —
+	// the first usable demoted one.
+	best := -1
+	bestDemoted := false
 	var graceUntil time.Time
 	for {
-		wait, decided := decideDomain(pool, checks, healthy, graceUntil)
+		wait, decided := decideDomain(pool, checks, best, bestDemoted, graceUntil)
 		if decided {
 			break
 		}
@@ -159,8 +164,17 @@ func SelectDomain(ctx context.Context, opts DomainSelectOptions) (DomainSelectio
 				continue
 			}
 			checks[event.index] = event.check
-			if domainCheckUsable(event.check) && (healthy < 0 || event.index < healthy) {
-				healthy = event.index
+			if DomainCheckUsable(event.check) {
+				demoted := domainDemoted(opts.Demotions, pool[event.index])
+				switch {
+				case best < 0:
+					best, bestDemoted = event.index, demoted
+				case bestDemoted && !demoted:
+					// An unmarked answer outranks every demoted one.
+					best, bestDemoted = event.index, false
+				case bestDemoted == demoted && event.index < best:
+					best = event.index
+				}
 				if graceUntil.IsZero() {
 					graceUntil = time.Now().Add(grace)
 				}
@@ -179,10 +193,10 @@ func SelectDomain(ctx context.Context, opts DomainSelectOptions) (DomainSelectio
 	// Stop the probes still in flight; their results are no longer needed.
 	cancel()
 
-	if healthy < 0 {
+	if best < 0 {
 		return domainSelectionResult(selection, pool, checks, opts.Demotions, -1, nil)
 	}
-	return domainSelectionResult(selection, pool, checks, opts.Demotions, healthy, nil)
+	return domainSelectionResult(selection, pool, checks, opts.Demotions, best, nil)
 }
 
 type domainProbeEvent struct {
@@ -191,24 +205,37 @@ type domainProbeEvent struct {
 }
 
 // decideDomain reports whether the selection can be made and, when it cannot
-// yet, how long to wait for the candidates ahead of the best healthy answer.
+// yet, how long to wait for the candidates ahead of the best usable answer.
 // Undecided with a negative wait means "wait for the next result".
-func decideDomain(pool []string, checks map[int]DomainCheck, healthy int, graceUntil time.Time) (time.Duration, bool) {
-	if healthy < 0 {
+func decideDomain(pool []string, checks map[int]DomainCheck, best int, bestDemoted bool, graceUntil time.Time) (time.Duration, bool) {
+	if best < 0 {
 		return -1, len(checks) == len(pool)
 	}
-	for i := range healthy {
-		if _, answered := checks[i]; !answered {
-			if graceUntil.IsZero() {
-				return -1, false
-			}
-			if remaining := time.Until(graceUntil); remaining > 0 {
-				return remaining, false
-			}
-			// The grace window closed: the best healthy answer wins even
-			// though an earlier candidate has not answered.
+	if bestDemoted {
+		// A demoted answer is the answer only when no unmarked candidate
+		// answers, so it waits for the rest of the pool, bounded by the probe
+		// budget and the grace window.
+		if len(checks) == len(pool) {
 			return 0, true
 		}
+		return waitForGrace(graceUntil)
+	}
+	for i := range best {
+		if _, answered := checks[i]; !answered {
+			return waitForGrace(graceUntil)
+		}
+	}
+	return 0, true
+}
+
+// waitForGrace keeps a candidate from deciding while a window for the ones
+// ahead of it is still open. A closed window decides.
+func waitForGrace(graceUntil time.Time) (time.Duration, bool) {
+	if graceUntil.IsZero() {
+		return -1, false
+	}
+	if remaining := time.Until(graceUntil); remaining > 0 {
+		return remaining, false
 	}
 	return 0, true
 }
@@ -260,10 +287,11 @@ func candidatesFor(pool []string, checks map[int]DomainCheck, chosen int, probed
 	return candidates
 }
 
-// domainCheckUsable reports whether a probe result can carry EAPI requests: the
+// DomainCheckUsable reports whether a probe result can carry EAPI requests: the
 // host answered, and it answered as the Z-Library EAPI rather than with any
-// other JSON.
-func domainCheckUsable(check DomainCheck) bool {
+// other JSON. Selection, rotation and every report ask this one question, so a
+// domain doctor calls usable is one a run will use.
+func DomainCheckUsable(check DomainCheck) bool {
 	return check.Status == DomainStatusHealthy && check.ZLibEAPI
 }
 
@@ -316,7 +344,7 @@ func rankDomainCandidates(pool []string, current string, checks map[string]Domai
 			return 0
 		case domainDemoted(demotions, domain):
 			if check, ok := checks[domain]; ok {
-				if domainCheckUsable(check) {
+				if DomainCheckUsable(check) {
 					return 4
 				}
 				return 7
@@ -324,7 +352,7 @@ func rankDomainCandidates(pool []string, current string, checks map[string]Domai
 			return 5
 		}
 		if check, ok := checks[domain]; ok {
-			if domainCheckUsable(check) {
+			if DomainCheckUsable(check) {
 				return 1
 			}
 			return 6

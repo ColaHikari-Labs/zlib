@@ -176,11 +176,11 @@ Z-Library moves between mirror domains, so zlib chooses one for you.
 - **Remembered first.** A run starts on the domain saved with your session. The
   first successful run after a domain stops answering remembers the domain that
   answered, so later runs start there without probing.
-- **The pool.** When nothing is remembered, or the remembered domain fails,
-  zlib checks the built-in domains and your mirrors and uses the first one that
-  answers as Z-Library. A request tries at most three domains, and each retry
-  gets 10 seconds within a 20-second budget, so a dead mirror cannot stall a
-  command.
+- **The pool.** When nothing is remembered, or the remembered domain failed a
+  download, zlib checks the built-in domains and your mirrors in parallel and
+  uses the first usable one that has not failed a download, in pool order. A
+  request tries at most three domains, and each retry gets 10 seconds within a
+  20-second budget, so a dead mirror cannot stall a command.
 - **One failure, one move.** A domain that failed earlier in the same run is not
   tried again. A rejected session, an exhausted download limit, a login failure
   and any 4xx answer are the server's verdict, not a broken mirror, so zlib
@@ -197,6 +197,10 @@ zlib domain --json   # the same as JSON
 `zlib doctor` prints a `Selection:` line naming the domain a request would use,
 what decided it, and a reason per candidate (`unreachable`, `challenge`,
 `anti-bot`, `HTTP 503`, `not the Z-Library EAPI`, `reachable, not first`).
+
+Probing runs in parallel, so a fast answer can beat a slower candidate listed
+before it: the line and the table say what answered and in which order the pool
+is preferred, not which candidate a particular probe will win on.
 
 ### When a domain looks fine but downloads fail
 

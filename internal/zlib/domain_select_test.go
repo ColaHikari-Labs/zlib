@@ -68,16 +68,16 @@ func TestRankDomainCandidatesMovesFailedDomainsLast(t *testing.T) {
 // answers 200 with other JSON is not usable.
 func TestDomainCheckUsableRequiresTheZLibraryEAPI(t *testing.T) {
 	healthy := DomainCheck{Domain: "https://a.example", Status: DomainStatusHealthy}
-	if domainCheckUsable(healthy) {
+	if DomainCheckUsable(healthy) {
 		t.Error("a healthy host that is not the Z-Library EAPI counts as usable")
 	}
 	healthy.ZLibEAPI = true
-	if !domainCheckUsable(healthy) {
+	if !DomainCheckUsable(healthy) {
 		t.Error("a healthy Z-Library host does not count as usable")
 	}
 	for _, status := range []DomainStatus{DomainStatusChallenged, DomainStatusDiamWallBlocked, DomainStatusHTTPError, DomainStatusNetworkError, DomainStatusInvalidDomain, DomainStatusRedirectLoop} {
 		check := DomainCheck{Domain: "https://a.example", Status: status, ZLibEAPI: true}
-		if domainCheckUsable(check) {
+		if DomainCheckUsable(check) {
 			t.Errorf("a %s host counts as usable", status)
 		}
 	}
@@ -372,5 +372,60 @@ func TestSelectDomainReturnsASingleDemotedCandidate(t *testing.T) {
 	}
 	if selection.Candidates[0].Reason != DomainReasonDemoted {
 		t.Errorf("reason = %q, want %q", selection.Candidates[0].Reason, DomainReasonDemoted)
+	}
+}
+
+// A probe prefers the first usable unmarked candidate in pool order. A demoted
+// candidate that answers is chosen only when no unmarked candidate answered,
+// and a mark never overrides a probe verdict: an unusable unmarked host still
+// loses to a usable demoted one.
+func TestSelectDomainPrefersAnUnmarkedAnswerOverADemotedOne(t *testing.T) {
+	tests := []struct {
+		name  string
+		pool  []string
+		marks []string
+		want  int
+	}{
+		{
+			name:  "unmarked healthy wins over a demoted healthy",
+			pool:  []string{"https://demoted.example", "https://unmarked.example"},
+			marks: []string{"https://demoted.example"},
+			want:  1,
+		},
+		{
+			name:  "demoted healthy beats an unusable unmarked host",
+			pool:  []string{"https://demoted.example", "https://broken.example"},
+			marks: []string{"https://demoted.example"},
+			want:  0,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			results := map[int]DomainCheck{
+				0: {Domain: test.pool[0], Status: DomainStatusHealthy, ZLibEAPI: true},
+			}
+			if test.want == 1 {
+				results[1] = DomainCheck{Domain: test.pool[1], Status: DomainStatusHealthy, ZLibEAPI: true}
+			} else {
+				results[1] = DomainCheck{Domain: test.pool[1], Status: DomainStatusNetworkError}
+			}
+			demotions := map[string]time.Time{}
+			for _, origin := range test.marks {
+				demotions[domainHost(origin)] = time.Now()
+			}
+			probe := &probeRecorder{results: results}
+			selection, err := SelectDomain(t.Context(), DomainSelectOptions{
+				Pool:      test.pool,
+				Demotions: demotions,
+				Probe:     probe.probe,
+				Grace:     time.Millisecond,
+			})
+			if err != nil {
+				t.Fatalf("SelectDomain() error = %v", err)
+			}
+			if selection.Domain != test.pool[test.want] {
+				t.Fatalf("Domain = %q, want %q", selection.Domain, test.pool[test.want])
+			}
+		})
 	}
 }
