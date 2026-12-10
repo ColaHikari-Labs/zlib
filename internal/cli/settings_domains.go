@@ -76,18 +76,22 @@ func isUserMirror(origin string) bool {
 	return slices.Contains(zlib.UserMirrors(), origin)
 }
 
-// usableOrigin is the trusted origin a check ended on, which is what gets
-// saved: a redirector is usable through its trusted target.
-func usableOrigin(check zlib.DomainCheck) (string, bool) {
-	if check.Status != zlib.DomainStatusHealthy || !check.ZLibEAPI {
-		return "", false
-	}
+// usableCheck asks the question selection and ranking ask: a healthy answer
+// that confirmed itself as the Z-Library EAPI. The page must not judge a pool
+// member by a stricter rule than the run that will use it; the allowlist
+// applies where a domain enters the pool, not to wherever a probe ended up.
+func usableCheck(check zlib.DomainCheck) bool {
+	return zlib.DomainCheckUsable(check)
+}
+
+// finalHost is where a probe ended up, when its answer named it, so a redirect
+// stays visible without being judged.
+func finalHost(check zlib.DomainCheck) string {
 	final, err := url.Parse(check.FinalURL)
 	if err != nil || final.Host == "" {
-		return "", false
+		return ""
 	}
-	origin, err := zlib.ParseAllowedDomain(final.Scheme + "://" + final.Host)
-	return origin, err == nil
+	return final.Scheme + "://" + final.Host
 }
 
 // availabilityRank orders rows within a section: available, still checking,
@@ -97,7 +101,7 @@ func (m settingsModel) availabilityRank(domain string) int {
 	if !checked {
 		return 1
 	}
-	if _, ok := usableOrigin(check); ok {
+	if usableCheck(check) {
 		return 0
 	}
 	return 2
@@ -141,12 +145,11 @@ func domainStatus(domain string, check zlib.DomainCheck, checked bool) (string, 
 		// loading animation, so a pending row stays quiet.
 		return "", false
 	}
-	origin, ok := usableOrigin(check)
-	if !ok {
+	if !usableCheck(check) {
 		return "✗", false
 	}
-	if origin != domain {
-		return "✓ via " + strings.TrimPrefix(origin, "https://"), true
+	if final := finalHost(check); final != "" && final != domain {
+		return "✓ via " + strings.TrimPrefix(final, "https://"), true
 	}
 	return "✓", true
 }

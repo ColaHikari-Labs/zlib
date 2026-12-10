@@ -634,7 +634,7 @@ func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.probeReturn != "edit" && !slices.Contains(m.domains, domain) {
 				continue
 			}
-			if _, ok := usableOrigin(check); ok {
+			if usableCheck(check) {
 				available++
 			}
 		}

@@ -301,3 +301,28 @@ func TestDomainPageMirrorFormKeepsParentCursor(t *testing.T) {
 		t.Fatalf("closing the form: page %q cursor %d, want domain row 3", m.page, m.cursor)
 	}
 }
+
+// TestDomainPageJudgesAvailabilityLikeARunDoes pins the page to the same
+// question a run asks: a healthy answer that confirmed itself as the Z-Library
+// EAPI is available even when the probe ended on a host outside the allowlist,
+// which is a host a run will use and doctor already reports.
+func TestDomainPageJudgesAvailabilityLikeARunDoes(t *testing.T) {
+	m := domainPage(t)
+	check := zlib.DomainCheck{
+		Domain:   "https://mirror.example",
+		Status:   zlib.DomainStatusHealthy,
+		FinalURL: "https://unlisted.example/eapi/info/domains",
+		ZLibEAPI: true,
+	}
+	m.checks = map[string]zlib.DomainCheck{"https://mirror.example": check}
+	if rank := m.availabilityRank("https://mirror.example"); rank != 0 {
+		t.Fatalf("rank = %d, want 0 for a healthy EAPI answer", rank)
+	}
+	status, ok := domainStatus("https://mirror.example", check, true)
+	if !ok || !strings.Contains(status, "✓") {
+		t.Fatalf("status = %q, want an available mark", status)
+	}
+	if !strings.Contains(status, "unlisted.example") {
+		t.Fatalf("status = %q, want the host the probe ended on", status)
+	}
+}

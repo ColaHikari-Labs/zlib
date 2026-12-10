@@ -75,15 +75,15 @@ func TestADomainThatDoesNotAnswerAsZLibraryIsNotAvailable(t *testing.T) {
 	if got := availableDomains([]zlib.DomainCheck{notZLibrary}); len(got) != 0 {
 		t.Errorf("doctor recommends a host that did not answer as Z-Library: %+v", got)
 	}
-	if origin, ok := usableOrigin(notZLibrary); ok {
-		t.Errorf("the domain page offers %s, which did not answer as Z-Library", origin)
+	if usableCheck(notZLibrary) {
+		t.Error("the domain page offers a host that did not answer as Z-Library")
 	}
 	real := notZLibrary
 	real.ZLibEAPI = true
 	if len(availableDomains([]zlib.DomainCheck{real})) != 1 {
 		t.Error("a host that answered as Z-Library was dropped")
 	}
-	if _, ok := usableOrigin(real); !ok {
+	if !usableCheck(real) {
 		t.Error("the domain page dropped a host that answered as Z-Library")
 	}
 }
