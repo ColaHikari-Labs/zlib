@@ -68,19 +68,19 @@ installation, source builds, and upgrades.
 
 ## Quick start
 
-You need a Z-Library account. First, find a domain reachable from your network:
+You need a Z-Library account. zlib picks a mirror itself: a run starts on the
+domain it remembered and moves to another one when that domain stops answering.
+`zlib doctor` shows which one it would use, and why every other candidate lost.
+
+Log in with your email and password in the prompt:
 
 ```sh
-zlib doctor
-```
-
-Log in with a domain from the results. Replace the example URL below with one
-from your results; enter your email and password in the prompt:
-
-```sh
-zlib login --domain https://z-lib.gd
+zlib login
 zlib tui
 ```
+
+`zlib login --domain https://z-lib.gd` pins one mirror instead of letting the
+pool choose. See [Domains and proxies](docs/configuration.md#domains-and-proxies).
 
 Press `/`, choose `/search`, enter a title, author, or ISBN, and press `Ctrl+S`.
 You can also type `/search dune` and press `Enter`. Select a book and press `Enter`

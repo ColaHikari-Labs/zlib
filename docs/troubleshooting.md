@@ -8,15 +8,15 @@
 zlib doctor
 ```
 
-`doctor` probes known domains using EAPI and lists usable results. When none is
-reachable it exits with an error (and `--json` prints `[]`); check your network
-or retry through a proxy as shown below. The focused
-row shows your position; `Current domain` marks the configured domain. It does
-not log in or change your configured domain. Availability
-depends on your network and can change; use the current result rather than a
-saved domain list. The website and EAPI may have different availability.
+zlib picks a domain itself: a run starts on the remembered one and moves to
+another pool member when it stops answering. `doctor` shows what that run would
+do. Its `Selection:` line names the domain a request would use, what decided it
+(pool, remembered, or a pin) and a reason for every other candidate.
 
-If your network uses a proxy, test through it:
+When nothing answers, `doctor` exits with an error and `--json` prints `[]`. The
+selection line then lists each domain with `unreachable`, `challenge`,
+`anti-bot`, an HTTP status, or `not the Z-Library EAPI`. Check your network, or
+retry through a proxy:
 
 ```sh
 zlib doctor --proxy http://127.0.0.1:7890
@@ -24,11 +24,16 @@ zlib doctor --proxy http://127.0.0.1:7890
 
 If that works, add `ZLIB_PROXY=http://127.0.0.1:7890` to your
 [global `.env`](configuration.md#create-or-edit-the-global-file) so other commands
-use the same proxy. Select an available domain and run `zlib login --domain URL`.
+use the same proxy. You do not need to pick a domain by hand: the next command
+selects one from the pool.
 
 HTTP 517, redirect loops and HTML challenge responses can indicate anti-bot
 protection. The CLI does not solve browser challenges. If no domain works, try
 another network route or retry later.
+
+A run that stopped after three domains says `stopped rotating domains: tried 3 of
+14 candidate domains`, names what it did not try, and does not claim the pool is
+exhausted. Run `zlib doctor` to see which of the remaining domains answer.
 
 ## Login returns `Authorization failed`
 
@@ -52,25 +57,29 @@ Use the interactive login prompt so shell quoting cannot alter the password.
 
 ## Commands fail after login succeeds
 
-A stale `ZLIB_DOMAIN` can override the domain saved by login. Check these locations
-in order:
+A domain that worked yesterday can fail today, and a pin can keep zlib on it. A
+failure names the domain, and when a pin holds it, the pin:
 
-1. The process environment, including exports in your shell startup files.
-2. `.env` in the directory where you run `zlib`.
-3. `~/.config/zlib/.env`.
+| The error says | What holds the domain | What to do |
+| --- | --- | --- |
+| `ZLIB_DOMAIN is set in the environment` | Your shell, a service unit or a container | Unset it and start zlib without it |
+| `ZLIB_DOMAIN in <path>` | That `.env` file | Delete the line, or choose Automatic in `zlib config` |
+| `the saved login is pinned to <domain>` | `zlib login --domain`, or a domain chosen in the settings page | Choose Automatic in `zlib config` |
 
-Update or remove stale assignments in your editor. Login updates only the global
-`.env`; higher-priority settings still win. With no nonblank `ZLIB_DOMAIN`,
-authenticated commands use the saved session domain.
+This order is also the priority: the environment outranks an `.env` file, and the
+saved login is used only when neither is set. The settings page rewrites only
+`~/.config/zlib/.env`; a `.env` in your working directory belongs to the project
+and has to be edited by hand.
 
-Run `zlib doctor` again if the domain stopped working. HTTP 503 can be temporary;
-a saved login does not guarantee that a domain remains reachable.
+With no pin, the same failure means the pool ran out of candidates or stopped
+rotating; run `zlib doctor` to read the selection line. HTTP 503 can be
+temporary; a saved login does not guarantee that a domain remains reachable.
 
 ## Not logged in or session expired
 
 Commands exit with code 3 and say whether there is no session or the server
-rejected the saved one (`session expired or was revoked`). Run
-`zlib login --domain URL` in your terminal, choosing a domain from `doctor`.
+rejected the saved one (`session expired or was revoked`). Run `zlib login` in
+your terminal: it selects a domain from the pool, and `--domain URL` pins one.
 If password login is refused, use the [Cookie import procedure](#login-returns-authorization-failed).
 
 Agents need access to the same user environment and session. See

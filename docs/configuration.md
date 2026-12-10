@@ -124,7 +124,8 @@ zlib config network proxy --json
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `ZLIB_DOMAIN` | EAPI domain | Saved session domain for authenticated commands |
+| `ZLIB_DOMAIN` | Pin the EAPI domain instead of letting the pool choose | Unset (automatic) |
+| `ZLIB_DOMAIN_AUTO` | Set to `0`, `false`, `off` or `no` to keep the remembered domain and never rotate | On |
 | `ZLIB_PROXY` | HTTP, HTTPS or SOCKS proxy URL for Z-Library, and for online metadata lookups and cover downloads (`zlib meta --fetch`, `/meta`) | Standard `HTTP_PROXY` / `HTTPS_PROXY` environment settings |
 | `ZLIB_DOWNLOAD_DIR` | Download destination when `--dir` is omitted | Current directory |
 | `ZLIB_SEARCH_EXTENSIONS` | Default TUI and CLI search extensions, separated by commas | Unset (any format) |
@@ -169,18 +170,64 @@ future runs. Use an editor to set it before a non-interactive send.
 
 ## Domains and proxies
 
-Run `zlib doctor` to find an available domain, then use `zlib login --domain URL`.
-New logins require either `--domain` or `ZLIB_DOMAIN`. In a terminal with neither,
-`zlib login` and `/login` open the domain list first, then continue to the login;
-login checks the domain before asking for credentials.
+Z-Library moves between mirror domains, so zlib chooses one for you.
 
-A successful login saves the session and writes its domain to the global `.env`.
-An existing process variable or working-directory `.env` can still override that
-value. When `ZLIB_DOMAIN` is unset or blank, authenticated commands use the domain
-stored in the session.
+- **Remembered first.** A run starts on the domain saved with your session. The
+  first successful run after a domain stops answering remembers the domain that
+  answered, so later runs start there without probing.
+- **The pool.** When nothing is remembered, or the remembered domain fails,
+  zlib checks the built-in domains and your mirrors and uses the first one that
+  answers as Z-Library. A request tries at most three domains, and each retry
+  gets 10 seconds within a 20-second budget, so a dead mirror cannot stall a
+  command.
+- **One failure, one move.** A domain that failed earlier in the same run is not
+  tried again. A rejected session, an exhausted download limit, a login failure
+  and any 4xx answer are the server's verdict, not a broken mirror, so zlib
+  stops and reports them instead of rotating.
+
+To see what the pool would use and why every other domain lost, run:
+
+```sh
+zlib doctor
+zlib domain          # the selection and the probe results as JSON
+```
+
+`zlib doctor` prints a `Selection:` line naming the domain a request would use,
+what decided it, and a reason per candidate (`unreachable`, `challenge`,
+`anti-bot`, `HTTP 503`, `not the Z-Library EAPI`, `reachable, not first`).
+
+### Pinning a domain
+
+Automatic selection covers the common case; a pin overrides it. Three things
+pin a domain, in this order:
+
+| Pin | How it is set | How it is released |
+| --- | --- | --- |
+| `ZLIB_DOMAIN` in the environment | Your shell, a service unit, a container | Unset it and start zlib with the variable gone |
+| `ZLIB_DOMAIN` in an `.env` file | `./.env` or `~/.config/zlib/.env`, one assignment per file | Delete the line, or choose Automatic in the domain page |
+| The saved login | `zlib login --domain URL`, or picking a domain in the settings domain page | Choose Automatic in the domain page |
+
+A pinned domain is never rotated away from: if it fails, zlib reports that
+domain and names the pin rather than answering from a domain you did not choose.
+An assignment with an empty value pins nothing.
+
+Domain pins live in the global `.env` for the settings page; the working
+directory `.env` belongs to your project and zlib never rewrites it, so a pin
+there has to be released by hand.
+
+`ZLIB_DOMAIN_AUTO=0` (also `false`, `off` or `no`, in the environment or either
+`.env`) turns automatic selection off: zlib stays on the remembered domain and
+reports a failure instead of moving.
+
+```sh
+zlib doctor                  # which domain a run would use, and why
+ZLIB_DOMAIN=https://z-lib.gd zlib search dune    # one run, pinned
+zlib config                  # Settings / Domains: choose Automatic to unpin
+```
 
 Domains must be HTTPS origins on the built-in allowlist or on your own mirror
-list. Run `zlib doctor` to see which of them are reachable from your network.
+list. A pool domain is only used when it answers as the Z-Library EAPI on that
+host; `zlib doctor` shows which of them are reachable from your network.
 
 ### Your own mirrors
 
@@ -202,9 +249,10 @@ target instead. It then shows what is at stake (your `remix_userid` and
 `--json`, which never prompts, pass `--yes` after reviewing the domain. A mirror is trusted as that exact host only,
 not its subdomains. Only HTTPS hosts on the default port are accepted.
 
-Mirrors are stored as `user_mirrors` in `config.json`. Removing a mirror does not
-change `ZLIB_DOMAIN`; if it was your current domain, choose another. A failed
-check exits with code 4; an unconfirmed `add` without `--yes` exits with code 2.
+Mirrors are stored as `user_mirrors` in `config.json` and join the pool as soon as
+you trust them, so the next run may select one. Removing a mirror drops it from
+the pool; a run that was using it moves to another domain. A failed check exits
+with code 4; an unconfirmed `add` without `--yes` exits with code 2.
 
 To test a proxy for one request:
 

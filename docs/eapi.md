@@ -9,15 +9,9 @@ JSON directly and does not handle DiamWall challenges.
 ## Quick use
 
 ```bash
-# Check the EAPI health of candidate domains first
-zlib doctor
-
-# Name the domain explicitly
-zlib login --domain https://z-lib.gd
-
-# Or set it in the shell / ~/.config/zlib/.env and omit --domain
-export ZLIB_DOMAIN=https://z-lib.gd
+# Let the pool pick a domain, or pin one for the login
 zlib login
+zlib login --domain https://z-lib.gd
 
 # Later commands use the EAPI directly
 zlib search "golang"
@@ -127,17 +121,14 @@ France, Spain, the United Kingdom, Germany, India, Denmark and China may block
 these domains. When a browser cannot load them, changing DNS may help in some
 regions other than France. A VPN, or Tor Browser with the onion site, also works.
 
-A new login uses `--domain` first and falls back to `ZLIB_DOMAIN`. If neither is
-set, a terminal opens the domain list and continues the login with the one you
-choose; Esc stops without logging in. Without a terminal, the command prints how
-to set one and exits. EAPI login also checks
-`/eapi/info/domains`; when that check fails, the command suggests running
-`zlib doctor` to pick a healthy domain. If the check redirects to another host,
-login switches to the final domain and validates it against the allowlist on its
-own. Other commands prefer the environment variable and read the session domain
-only when it is unset, so a leftover `ZLIB_DOMAIN` overrides the domain you just
-logged in to; this is a common cause of "login succeeded but later commands
-fail".
+A login takes `--domain` first, then `ZLIB_DOMAIN`, and otherwise selects a
+domain from the pool. `--domain` and the environment variable pin the domain, so
+later commands stay on it and report its failure instead of rotating away;
+choosing a domain in the settings page pins it too. Automatic selection is
+described under [Domains and proxies](configuration.md#domains-and-proxies).
+EAPI login also checks `/eapi/info/domains`; when that check fails, the command
+suggests running `zlib doctor`. If the check redirects to another host, login
+switches to the final domain and validates it against the allowlist on its own.
 
 ## Stability
 
