@@ -173,6 +173,7 @@ func loadMCPClient(ctx context.Context) (*zlib.Client, error) {
 	if source := mcpOptions(ctx).transportSource; source != nil {
 		zlib.WithTransportFrom(source)(c)
 	}
+	trackDomainRun(ctx, c)
 	return c, nil
 }
 
@@ -193,6 +194,7 @@ func loadMCPSource(ctx context.Context) (downloadSource, error) {
 		if source != nil {
 			zlib.WithTransportFrom(source)(c)
 		}
+		trackDomainRun(ctx, c)
 		return c
 	})
 }
@@ -511,7 +513,17 @@ func addMCPTool[In, Out any](s *mcp.Server, t *mcp.Tool, h mcp.ToolHandlerFor[In
 		normalizeSchema(outSchema)
 		t.OutputSchema = outSchema
 	}
-	mcp.AddTool(s, t, h)
+	// Each tool call is one request. Settling here covers reads as well as
+	// downloads, so a server that keeps running stops paying for a mirror that
+	// died, and the request settles only the clients it started.
+	handler := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		scopeCtx, scope := withDomainScope(ctx)
+		result, out, err := h(scopeCtx, req, in)
+		// A failed remember must not fail a request that already answered.
+		_ = scope.settle()
+		return result, out, err
+	}
+	mcp.AddTool(s, t, mcp.ToolHandlerFor[In, Out](handler))
 }
 
 func constrainMCPInput(schema *jsonschema.Schema) {
@@ -757,9 +769,6 @@ func handleMCPDownloadBook(ctx context.Context, req *mcp.CallToolRequest, in mcp
 	if err != nil {
 		return nil, downloadResult{}, formatMCPError(err)
 	}
-	// The download may have rotated to another mirror; a server has no command
-	// end to settle at, so this call settles it.
-	_ = settleDomainRun()
 
 	path := dl.FilePath
 	if abs, err := filepath.Abs(path); err == nil {

@@ -495,3 +495,48 @@ func TestAccountClientRotatesAndRecordsFailures(t *testing.T) {
 		t.Fatal("a new account client did not read the recorded mark")
 	}
 }
+
+// TestQuotaProbeRemembersTheDomainItUsed covers the probe path rather than the
+// download path: an account whose saved domain refuses must not leave the
+// session pointing at it, or every later pick probes the dead mirror again.
+func TestQuotaProbeRemembersTheDomainItUsed(t *testing.T) {
+	isolateConfigHome(t)
+	resetQuotaCache(t)
+
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(dead.Close)
+	live := newQuotaFixture(t, 5)
+
+	previous := domainPool
+	domainPool = func() []string { return []string{dead.URL, live.server.URL} }
+	t.Cleanup(func() { domainPool = previous })
+
+	account := live.account("1", "probe")
+	account.Domain = dead.URL
+	if err := config.SaveSession(config.Session{
+		Label:   account.Label,
+		Email:   account.Email,
+		Cookies: account.Cookies,
+		Domain:  account.Domain,
+		Mode:    account.Mode,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, scope := withDomainScope(context.Background())
+	t.Cleanup(func() { _ = scope.settle() })
+	pool := newAccountPool([]config.Account{account})
+	if _, ok := pool.next(ctx, map[string]bool{}); !ok {
+		t.Fatal("next() found no account")
+	}
+
+	stored, err := config.LoadSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Domain != live.server.URL {
+		t.Fatalf("session domain = %q, want the domain the probe used %q", stored.Domain, live.server.URL)
+	}
+}

@@ -346,7 +346,14 @@ func (p *accountPool) next(ctx context.Context, tried map[string]bool) (config.A
 	}
 	for _, i := range unknown {
 		a := p.accounts[i]
-		profile, err := p.build(a).GetProfileContext(ctx)
+		c := p.build(a)
+		// A probe is a real request on that account's client, so it rotates
+		// like a download. Remember where it ended: otherwise every future pick
+		// of this account probes the same dead mirror again.
+		trackDomainRun(ctx, c)
+		beginAccountDomainRun(c, a)
+		profile, err := c.GetProfileContext(ctx)
+		_ = settleClientDomain(c)
 		switch {
 		case err != nil && errors.Is(err, zlib.ErrSessionExpired):
 			// A save login from another machine can be revoked; another

@@ -144,9 +144,60 @@ func applyDomainPool(c *zlib.Client) {
 var saveSessionForDomain = config.SaveSession
 
 var (
-	domainRunMu sync.Mutex
-	currentRun  *domainRun
+	domainRunsMu sync.Mutex
+	// domainSettleMu serialises the load, change and save of a settle. Two
+	// server requests ending together would otherwise read the same session and
+	// the later write would drop the earlier one's domain.
+	domainSettleMu sync.Mutex
+	// pendingRuns holds one run per client, keyed by the client that made it.
+	// Keying by client is what lets a request settle exactly its own rotation
+	// while another request is still running.
+	pendingRuns = map[*zlib.Client]*domainRun{}
 )
+
+// domainRuns is the set of clients one command, tool call or server request
+// started. Settling it takes only those runs, so two concurrent requests can
+// neither lose a write nor credit one with the other's domain.
+type domainRuns struct {
+	mu      sync.Mutex
+	clients []*zlib.Client
+}
+
+type domainRunsKey struct{}
+
+// withDomainScope gives ctx a place to collect the clients it starts.
+func withDomainScope(ctx context.Context) (context.Context, *domainRuns) {
+	scope := &domainRuns{}
+	return context.WithValue(ctx, domainRunsKey{}, scope), scope
+}
+
+// trackDomainRun adds a client to the scope ctx carries, so the request that
+// built it settles it and no other request does.
+func trackDomainRun(ctx context.Context, client *zlib.Client) {
+	scope, ok := ctx.Value(domainRunsKey{}).(*domainRuns)
+	if !ok || scope == nil || client == nil {
+		return
+	}
+	scope.mu.Lock()
+	defer scope.mu.Unlock()
+	scope.clients = append(scope.clients, client)
+}
+
+// settle saves every run the scope collected and forgets them, so a later
+// request cannot settle a finished one.
+func (s *domainRuns) settle() error {
+	s.mu.Lock()
+	clients := s.clients
+	s.clients = nil
+	s.mu.Unlock()
+	var first error
+	for _, client := range clients {
+		if err := settleClientDomain(client); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
 
 func init() {
 	// After the command finishes, remember the domain the run ended on. A
@@ -161,27 +212,55 @@ func init() {
 
 // beginDomainRun records the client and choice a command just made.
 func beginDomainRun(client *zlib.Client, session config.Session, choice runDomain) {
-	domainRunMu.Lock()
-	defer domainRunMu.Unlock()
-	currentRun = &domainRun{client: client, session: session, choice: choice}
+	domainRunsMu.Lock()
+	defer domainRunsMu.Unlock()
+	pendingRuns[client] = &domainRun{client: client, session: session, choice: choice}
 }
 
 // beginAccountDomainRun records the client that served an account download.
 // The domain it ends on belongs to that saved account, which is what the next
 // run's account pool reads.
 func beginAccountDomainRun(client *zlib.Client, account config.Account) {
-	domainRunMu.Lock()
-	defer domainRunMu.Unlock()
-	currentRun = &domainRun{client: client, account: accountKey(account)}
+	domainRunsMu.Lock()
+	defer domainRunsMu.Unlock()
+	pendingRuns[client] = &domainRun{client: client, account: accountKey(account)}
 }
 
-// settleDomainRun saves the domain the run ended on, so the next run starts
-// there instead of probing. Rotation may have moved it to another mirror.
+// settleClientDomain saves the domain one client ended on and takes its run,
+// so exactly the request that owns that client writes it.
+func settleClientDomain(client *zlib.Client) error {
+	domainRunsMu.Lock()
+	run := pendingRuns[client]
+	delete(pendingRuns, client)
+	domainRunsMu.Unlock()
+	if run == nil {
+		return nil
+	}
+	return run.settle()
+}
+
+// settleDomainRun settles every run still pending, which is what a CLI command
+// does when it ends. A server request settles its own scope instead.
 func settleDomainRun() error {
-	domainRunMu.Lock()
-	run := currentRun
-	currentRun = nil
-	domainRunMu.Unlock()
+	domainRunsMu.Lock()
+	runs := make([]*domainRun, 0, len(pendingRuns))
+	for client, run := range pendingRuns {
+		runs = append(runs, run)
+		delete(pendingRuns, client)
+	}
+	domainRunsMu.Unlock()
+	var first error
+	for _, run := range runs {
+		if err := run.settle(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// settle saves the domain the run ended on, so the next run starts there
+// instead of probing. Rotation may have moved it to another mirror.
+func (run *domainRun) settle() error {
 	if run == nil || run.client == nil {
 		return nil
 	}
@@ -189,6 +268,9 @@ func settleDomainRun() error {
 	if final == "" {
 		return nil
 	}
+
+	domainSettleMu.Lock()
+	defer domainSettleMu.Unlock()
 
 	session, err := config.LoadSession()
 	if err != nil && !os.IsNotExist(err) {

@@ -207,7 +207,12 @@ func (s *opdsServer) guard(next http.Handler) http.Handler {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r)
+		// Every handler is one request: collect the clients it starts and
+		// settle them when it returns, so a read that rotated is remembered and
+		// two concurrent fetches cannot settle each other's rotation.
+		ctx, scope := withDomainScope(r.Context())
+		next.ServeHTTP(w, r.WithContext(ctx))
+		_ = scope.settle()
 	})
 }
 
@@ -252,18 +257,19 @@ func (s *opdsServer) links(r *http.Request) (opdsLinks, bool) {
 
 // client reloads the session on every request, so a `zlib login` in another
 // terminal takes effect without a restart, and shares one connection pool.
-func (s *opdsServer) client() (*zlib.Client, error) {
+func (s *opdsServer) client(ctx context.Context) (*zlib.Client, error) {
 	c, err := loadClient()
 	if err != nil {
 		return nil, err
 	}
 	zlib.WithTransportFrom(s.transport)(c)
+	trackDomainRun(ctx, c)
 	return c, nil
 }
 
 // source is the download source for one request: the pool of saved accounts,
 // carrying this server's shared transport.
-func (s *opdsServer) source() (downloadSource, error) {
+func (s *opdsServer) source(ctx context.Context) (downloadSource, error) {
 	session, err := config.LoadSession()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -271,6 +277,7 @@ func (s *opdsServer) source() (downloadSource, error) {
 	return sourceFromSession(session, func(a config.Account) *zlib.Client {
 		c := accountClient(a)
 		zlib.WithTransportFrom(s.transport)(c)
+		trackDomainRun(ctx, c)
 		return c
 	})
 }
@@ -346,7 +353,7 @@ func (s *opdsServer) search(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadGateway, err)
 		return
 	}
-	c, err := s.client()
+	c, err := s.client(r.Context())
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
@@ -368,7 +375,7 @@ func (s *opdsServer) bookFeed(w http.ResponseWriter, r *http.Request, id, title,
 		http.Error(w, "bad host", http.StatusBadRequest)
 		return
 	}
-	c, err := s.client()
+	c, err := s.client(r.Context())
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
@@ -400,7 +407,7 @@ func (s *opdsServer) favorites(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad host", http.StatusBadRequest)
 		return
 	}
-	c, err := s.client()
+	c, err := s.client(r.Context())
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
@@ -421,7 +428,7 @@ func (s *opdsServer) history(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad host", http.StatusBadRequest)
 		return
 	}
-	c, err := s.client()
+	c, err := s.client(r.Context())
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
@@ -472,7 +479,7 @@ func (s *opdsServer) download(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid book reference", http.StatusBadRequest)
 		return
 	}
-	source, err := s.source()
+	source, err := s.source(r.Context())
 	if err != nil {
 		s.fail(w, http.StatusBadGateway, err)
 		return
@@ -506,7 +513,4 @@ func (s *opdsServer) download(w http.ResponseWriter, r *http.Request) {
 		// Headers are out; the client sees a truncated body. Nothing more to send.
 		s.logger.Warn("opds download interrupted", "error", redactURLs(safeText(err.Error())))
 	}
-	// The stream came from wherever the attempt rotated to; a server has no
-	// command end to settle at, so this request settles it.
-	_ = settleDomainRun()
 }
