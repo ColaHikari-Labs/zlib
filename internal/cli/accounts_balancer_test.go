@@ -448,3 +448,50 @@ func TestPlainDownloadRotatesToAnotherAccount(t *testing.T) {
 		t.Fatalf("saved file: %v", err)
 	}
 }
+
+// A logged-in download must rotate and remember failures exactly like the
+// session client: the account client is the only client those paths build.
+func TestAccountClientRotatesAndRecordsFailures(t *testing.T) {
+	isolateConfigHome(t)
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(dead.Close)
+	var hits int
+	live := countingServer(t, &hits)
+
+	previous := domainPool
+	domainPool = func() []string { return []string{dead.URL, live.URL} }
+	t.Cleanup(func() { domainPool = previous })
+
+	account := config.Account{
+		Domain:  dead.URL,
+		Cookies: map[string]string{"remix_userid": "1", "remix_userkey": "key"},
+	}
+	c := accountClient(account)
+	if c.Domain() != dead.URL {
+		t.Fatalf("account client domain = %q, want the account's own domain", c.Domain())
+	}
+	if _, err := c.MostPopularBooksContext(context.Background()); err != nil {
+		t.Fatalf("MostPopularBooksContext() error = %v", err)
+	}
+	if c.Domain() != live.URL {
+		t.Fatalf("domain after the request = %q, want the pool's second candidate", c.Domain())
+	}
+	if hits == 0 {
+		t.Fatal("the second candidate never answered, so no rotation happened")
+	}
+
+	host := strings.TrimPrefix(live.URL, "https://")
+	c.DemoteDomain(host)
+	saved, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if _, marked := saved.DomainFailures[host]; !marked {
+		t.Fatalf("domain_failures = %v, want %q recorded", saved.DomainFailures, host)
+	}
+	if _, marked := accountClient(account).DomainDemotions()[host]; !marked {
+		t.Fatal("a new account client did not read the recorded mark")
+	}
+}

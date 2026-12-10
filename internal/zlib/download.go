@@ -128,9 +128,8 @@ func (c *Client) OpenDownload(ctx context.Context, downloadURL string) (*Downloa
 		}
 		return nil, err
 	}
-	// The stream opened, so the mirror answered: a mark from an earlier failure
-	// no longer applies.
-	c.ClearDomainDemotion(domainHost(c.Domain()))
+	// An open stream says the mirror accepted the request, not that it will
+	// deliver: only a download saved to a file clears a mark.
 	return &DownloadStream{
 		Body:          &stallBody{body: resp.Body, ctx: ctx, cancel: cancel, stall: stall},
 		Filename:      filename,

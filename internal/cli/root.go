@@ -54,10 +54,8 @@ func loadSessionClient() (*zlib.Client, error) {
 	c.SetDomain(choice.Domain)
 	// The pool is the only source of the next attempt, and rotation is always
 	// on: a mirror that fails mid-run must not fail the request.
-	c.SetDomainPool(domainPool())
+	applyDomainPool(c)
 	c.SetDomainChecks(choice.Checks)
-	c.SetDomainDemotions(domainFailures())
-	c.SetDomainFailureHook(recordDomainFailure)
 	c.SetCookies(session.Cookies)
 	beginDomainRun(c, session, choice)
 	if dir, err := os.UserCacheDir(); err == nil {

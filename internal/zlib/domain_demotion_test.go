@@ -3,6 +3,7 @@ package zlib
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -250,5 +251,34 @@ func TestRankDomainCandidatesOrdersTheNineRanks(t *testing.T) {
 		if next[i] != wantNext[i] {
 			t.Fatalf("rank %d = %q, want %q\nall: %v", i, next[i], wantNext[i], next)
 		}
+	}
+}
+
+// A stream that opens says the mirror accepted the request, not that it will
+// deliver: reading it to the end must leave an existing mark alone.
+func TestReadingAStreamKeepsTheDemotion(t *testing.T) {
+	server, _ := downloadServer(t, 0, 0)
+
+	c := loggedInClient()
+	c.SetDomain(server.URL)
+	host := domainHost(server.URL)
+	c.DemoteDomain(host)
+
+	stream, err := c.OpenDownload(context.Background(), server.URL+"/dl")
+	if err != nil {
+		t.Fatalf("OpenDownload() error = %v", err)
+	}
+	body, err := io.ReadAll(stream.Body)
+	if err != nil {
+		t.Fatalf("read stream = %v", err)
+	}
+	if closeErr := stream.Body.Close(); closeErr != nil {
+		t.Fatalf("close stream = %v", closeErr)
+	}
+	if string(body) != "book body" {
+		t.Fatalf("stream body = %q, want the served file", body)
+	}
+	if marks := c.DomainDemotions(); len(marks) != 1 {
+		t.Fatalf("marks = %v, want the mark kept after an open stream", marks)
 	}
 }

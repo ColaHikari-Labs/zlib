@@ -112,6 +112,16 @@ type domainRun struct {
 // or a redirect target. It is a variable so a test can accept a local origin.
 var parseAllowedDomain = zlib.ParseAllowedDomain
 
+// applyDomainPool gives a client the pool, the recorded marks and the hook that
+// writes them. Every client that serves a command needs all three, so a download
+// that fails after login rotates to another candidate and is remembered exactly
+// as it is for the session client.
+func applyDomainPool(c *zlib.Client) {
+	c.SetDomainPool(domainPool())
+	c.SetDomainDemotions(domainFailures())
+	c.SetDomainFailureHook(recordDomainFailure)
+}
+
 // saveSessionForDomain is a variable so a test can count the writes.
 var saveSessionForDomain = config.SaveSession
 

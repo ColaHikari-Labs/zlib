@@ -118,6 +118,7 @@ func newAccountPool(accounts []config.Account) *accountPool {
 func accountClient(a config.Account) *zlib.Client {
 	c := zlib.NewClient()
 	c.SetDomain(a.Domain)
+	applyDomainPool(c)
 	c.SetCookies(a.Cookies)
 	return c
 }
