@@ -108,7 +108,6 @@ func TestDomainPageWithoutMirrorsInvitesAdding(t *testing.T) {
 
 func TestDomainPageShowsEveryResultAndUsesOnlyAvailableRows(t *testing.T) {
 	m := domainPage(t, "https://mirror.example", "https://hop.example")
-	t.Setenv(zlib.EnvDomain, "")
 	checks := map[string]zlib.DomainCheck{}
 	for _, d := range m.domains {
 		checks[d] = zlib.DomainCheck{Domain: d, Status: zlib.DomainStatusDiamWallBlocked}
@@ -124,25 +123,18 @@ func TestDomainPageShowsEveryResultAndUsesOnlyAvailableRows(t *testing.T) {
 		}
 	}
 
-	m.cursor = slices.Index(m.domains, "https://z-lib.gd")
-	m, _ = settingsStep(t, m, key("enter"))
-	if m.page != "domain" || !strings.Contains(m.message, "is unavailable") {
-		t.Fatalf("enter on a blocked row: page %q, message %q", m.page, m.message)
-	}
-
 	m.cursor = slices.Index(m.domains, "https://hop.example")
 	m, _ = settingsStep(t, m, key("enter"))
-	if got := m.value(zlib.EnvDomain).Value; got != "https://zlib.bz" {
-		t.Errorf("saved domain = %q, want the redirect target https://zlib.bz", got)
+	if m.page != "domain" || !strings.Contains(m.message, "The pool picks the domain") {
+		t.Fatalf("enter: page %q, message %q", m.page, m.message)
 	}
 }
 
-func TestDomainPageEnterWhileUncheckedExplains(t *testing.T) {
+func TestDomainPageEnterExplainsThePoolChooses(t *testing.T) {
 	m := domainPage(t)
-	// A page with no domain starts on automatic; the explanation is for a row.
 	m.cursor = 0
 	m, _ = settingsStep(t, m, key("enter"))
-	if m.page != "domain" || !strings.Contains(m.message, "Still checking") {
+	if m.page != "domain" || !strings.Contains(m.message, "The pool picks the domain") {
 		t.Errorf("page %q, message %q", m.page, m.message)
 	}
 }
@@ -298,24 +290,14 @@ func TestDomainPageSortsAvailableFirstWithinEachSection(t *testing.T) {
 }
 
 func TestDomainPageMirrorFormKeepsParentCursor(t *testing.T) {
-	isolateMirrors(t)
-	m, err := newSettingsModel(t.Context(), testSettingsStore(t), "network")
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.width, m.height = 100, 40
-	m, _ = settingsStep(t, m, key("enter")) // Domain row opens the domain page.
+	m := domainPage(t)
 	if m.page != "domain" {
-		t.Fatalf("enter opened %q, want domain", m.page)
+		t.Fatalf("page = %q, want domain", m.page)
 	}
 	m.cursor = 3
 	m, _ = settingsStep(t, m, key("a"))
 	m, _ = settingsStep(t, m, key("esc"))
 	if m.page != "domain" || m.cursor != 3 {
 		t.Fatalf("closing the form: page %q cursor %d, want domain row 3", m.page, m.cursor)
-	}
-	m, _ = settingsStep(t, m, key("esc"))
-	if m.page != "network" || m.cursor != 0 {
-		t.Fatalf("leaving the domain page: page %q cursor %d, want network row 0", m.page, m.cursor)
 	}
 }

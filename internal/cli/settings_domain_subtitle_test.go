@@ -2,81 +2,111 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/heartleo/zlib/internal/config"
-	zlib "github.com/heartleo/zlib/internal/zlib"
 )
 
-// The domain page says the pool chooses when nothing pins a domain.
-func TestSettingsDomainSubtitleNamesThePool(t *testing.T) {
+// A domain page with nothing saved says the pool picks the first request's
+// domain; there is no pin to name and no key that sets one.
+func TestSettingsDomainSubtitleReportsThePool(t *testing.T) {
 	clearDomainEnvironment(t)
-	model := domainModel(t)
+	model := domainPage(t)
 	view := ansi.Strip(model.View().Content)
-	if !strings.Contains(view, "Current: Automatic (pool)") {
-		t.Fatalf("domain page subtitle does not name the pool:\n%s", view)
+	if !strings.Contains(view, "Current: none yet") || !strings.Contains(view, "the pool picks one") {
+		t.Fatalf("domain page does not report an empty state:\n%s", view)
 	}
-	if strings.Contains(view, "pinned") {
-		t.Fatalf("an unpinned domain page claims a pin:\n%s", view)
+	for _, gone := range []string{"pinned", "Automatic", "enter use"} {
+		if strings.Contains(view, gone) {
+			t.Errorf("domain page still offers %q:\n%s", gone, view)
+		}
 	}
 }
 
-// A domain a pin decides carries the marker, so the page never suggests the
-// pool is in charge of it.
-func TestSettingsDomainSubtitleMarksAPin(t *testing.T) {
+// A saved domain is the one the next run starts from, and the page shows it
+// without calling it pinned: the pool may still move on.
+func TestSettingsDomainSubtitleShowsTheSavedDomain(t *testing.T) {
 	clearDomainEnvironment(t)
-	t.Setenv(zlib.EnvDomain, "https://z-lib.gd")
-	model := domainModel(t)
-	view := ansi.Strip(model.View().Content)
-	if !strings.Contains(view, "Current: z-lib.gd (●) · pinned") {
-		t.Fatalf("pinned domain page has no marker:\n%s", view)
-	}
-	if !strings.Contains(view, "Automatic") {
-		t.Fatalf("the automatic row is gone:\n%s", view)
-	}
-}
-
-// The automatic row releases both halves of a pin: the config-dir line and the
-// saved login.
-func TestSettingsDomainAutomaticRowReleasesThePin(t *testing.T) {
-	clearDomainEnvironment(t)
-	path := mustGlobalDotEnvPath(t)
-	if _, _, err := persistDotEnvDomain("https://z-lib.gd"); err != nil {
+	domainPage(t) // isolates the config directory before anything is saved
+	if err := config.SaveSession(config.Session{Domain: "https://z-lib.gd"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.SaveSession(config.Session{
-		Cookies:      map[string]string{"remix_userid": "1", "remix_userkey": "k"},
-		Domain:       "https://z-lib.gd",
-		DomainSource: config.DomainSourceUser,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	model := domainModel(t)
-	model.cursor = domainAutomaticCursor
-	next, _, handled := model.updateDomainKeys(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !handled {
-		t.Fatal("enter on the automatic row is not handled")
-	}
-	model = next
-
-	if _, ok := readDotEnvDomain(path); ok {
-		t.Error("the automatic action left a ZLIB_DOMAIN line")
-	}
-	session, err := config.LoadSession()
+	model, err := newSettingsModel(t.Context(), testSettingsStore(t), "domain")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session.DomainSource != config.DomainSourcePool {
-		t.Errorf("session source = %q, want pool", session.DomainSource)
+	model.width, model.height = 100, 40
+	view := ansi.Strip(model.View().Content)
+	if !strings.Contains(view, "Current: z-lib.gd (●)") {
+		t.Fatalf("domain page does not name the saved domain:\n%s", view)
+	}
+	if strings.Contains(view, "pinned") {
+		t.Errorf("domain page calls a remembered domain pinned:\n%s", view)
 	}
 }
 
+// Enter on a domain row changes nothing: the page reports, the pool chooses.
+// No .env under either location may gain a domain line.
+func TestSettingsDomainEnterWritesNoFile(t *testing.T) {
+	clearDomainEnvironment(t)
+	model := domainPage(t, "https://mirror.example")
+	model.cursor = slices.Index(model.domains, "https://mirror.example")
+	before := dotEnvSnapshot(t)
+
+	model, _ = settingsStep(t, model, key("enter"))
+	if model.page != "domain" {
+		t.Fatalf("enter left the page: %q", model.page)
+	}
+	if !strings.Contains(model.message, "The pool picks the domain") {
+		t.Errorf("message = %q, want the pool explanation", model.message)
+	}
+	after := dotEnvSnapshot(t)
+	if len(before) != len(after) {
+		t.Fatalf(".env set changed: %v -> %v", before, after)
+	}
+	for path, content := range after {
+		if before[path] != content {
+			t.Errorf("%s changed on enter: %q", path, content)
+		}
+		if strings.Contains(content, legacyDomainEnv) {
+			t.Errorf("%s gained a domain line: %q", path, content)
+		}
+	}
+}
+
+// dotEnvSnapshot reads both .env locations a settings save could touch.
+func dotEnvSnapshot(t *testing.T) map[string]string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	global, err := globalDotEnvPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{filepath.Join(wd, ".env"), global}
+	out := map[string]string{}
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			continue
+		}
+		out[path] = string(content)
+	}
+	return out
+}
+
 // Trusting a mirror says the pool may now pick it, since trusting is what makes
-// a mirror a pool member.
+// a mirror a pool member. It must not teach a manual switch.
 func TestMirrorsAddSaysThePoolMayPickIt(t *testing.T) {
 	isolateMirrors(t)
 	stubVerifyMirror(t, nil)
@@ -87,8 +117,10 @@ func TestMirrorsAddSaysThePoolMayPickIt(t *testing.T) {
 	if !strings.Contains(out.String(), "The pool may also pick it") {
 		t.Errorf("add output = %q, want the pool notice", out.String())
 	}
-	if strings.Contains(out.String(), "zlib config network domain") == false {
-		t.Errorf("add output = %q, want the pinning hint", out.String())
+	for _, gone := range []string{"zlib config network domain", legacyDomainEnv} {
+		if strings.Contains(out.String(), gone) {
+			t.Errorf("add output = %q, still names %q", out.String(), gone)
+		}
 	}
 }
 
@@ -96,7 +128,9 @@ func TestMirrorsAddSaysThePoolMayPickIt(t *testing.T) {
 // the user to choose one by hand.
 func TestMirrorsRemoveSaysThePoolPicksAnother(t *testing.T) {
 	isolateMirrors(t, "https://mirror.example", "https://other.example")
-	t.Setenv(zlib.EnvDomain, "https://mirror.example")
+	if err := config.SaveSession(config.Session{Domain: "https://mirror.example"}); err != nil {
+		t.Fatal(err)
+	}
 	var out, status bytes.Buffer
 	if err := removeMirrorCommand("mirror.example", false, &out, &status); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package zlib
 import (
 	"sync"
 	"testing"
+	"time"
 )
 
 // The domain is read on every request and written when a rotation moves, so a
@@ -52,7 +53,7 @@ func TestConcurrentDomainPoolState(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 100; i++ {
 			client.SetDomainPool([]string{"https://z-lib.gd", "https://z-lib.sk"})
-			client.SetAutomaticDomain(i%2 == 0)
+			client.SetDomainDemotions(map[string]time.Time{"z-lib.sk": time.Now()})
 			_ = client.rotationCandidates()
 			client.markDomainFailed("https://z-lib.sk")
 		}

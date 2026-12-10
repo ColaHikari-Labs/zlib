@@ -68,7 +68,7 @@ func removeUserMirror(origin string) error {
 // isCurrentDomain reports whether origin is the domain commands use now.
 func isCurrentDomain(origin string) bool {
 	session, _ := config.LoadSession()
-	current := resolveClientDomain(os.Getenv(zlib.EnvDomain), session.Domain)
+	current := strings.TrimSpace(session.Domain)
 	normalized, err := zlib.ParseMirrorOrigin(current)
 	return err == nil && normalized == origin
 }
@@ -238,7 +238,7 @@ func addMirrorCommand(ctx context.Context, raw, proxyFlag string, yes, jsonOut b
 		return printJSONTo(out, mirrorResult{Mirror: origin, Added: &added})
 	}
 	lipgloss.Fprintf(out, "%s Trusted %s\n", colorGreen(symbolSuccess), origin)
-	lipgloss.Fprintf(out, "%s The pool may also pick it now that it is trusted; `zlib config network domain` pins it.\n", colorFaint(symbolInfo))
+	lipgloss.Fprintf(out, "%s The pool may also pick it now that it is trusted.\n", colorFaint(symbolInfo))
 	return nil
 }
 

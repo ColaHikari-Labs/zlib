@@ -33,9 +33,11 @@ type Client struct {
 	domainChecks map[string]DomainCheck
 	// domainFailed records pool members that failed in this run.
 	domainFailed map[string]bool
-	// autoDomain enables rotation. It is off until the caller asks for it, so
-	// a library user or a test that names one domain keeps that domain.
-	autoDomain bool
+	// domainDemotions records mirrors whose last download failed, by host and
+	// when. It only orders the pool; a demoted mirror is still tried.
+	domainDemotions map[string]time.Time
+	// domainFailureHook persists a demotion or its clearing outside the library.
+	domainFailureHook DomainFailureHook
 	// rotateAttemptTimeout and rotateBudget default to the constants in
 	// domain_rotate.go; only tests lower them.
 	rotateAttemptTimeout time.Duration
@@ -71,11 +73,11 @@ func NewClient(opts ...ClientOption) *Client {
 			Timeout:       defaultTimeout,
 			CheckRedirect: checkRedirect,
 		},
-		domain:       domain,
-		domainPool:   KnownDomains(),
-		domainFailed: make(map[string]bool),
-		cookies:      make(map[string]string),
-		mode:         ClientModeEAPI,
+		domain:          domain,
+		domainFailed:    make(map[string]bool),
+		domainDemotions: make(map[string]time.Time),
+		cookies:         make(map[string]string),
+		mode:            ClientModeEAPI,
 		// Read at construction, not package init: the CLI loads .env after
 		// all init functions have run.
 		downloadRetries: resolveDownloadRetries(os.Getenv(EnvRetries)),

@@ -126,9 +126,7 @@ func cookieDomainMatches(targetHost, cookieDomain string, includeSubdomains bool
 	return includeSubdomains && strings.HasSuffix(targetHost, "."+cookieDomain)
 }
 
-// source is what the session records about the domain: user when --domain or
-// ZLIB_DOMAIN named it, pool when automatic selection picked it.
-func importCookieSession(cookieFile, domain, label, source string, now time.Time) (config.Account, int, error) {
+func importCookieSession(cookieFile, domain, label string, now time.Time) (config.Account, int, error) {
 	path, err := expandTilde(cookieFile)
 	if err != nil {
 		return config.Account{}, 0, err
@@ -158,11 +156,10 @@ func importCookieSession(cookieFile, domain, label, source string, now time.Time
 	}
 
 	account, err := saveAccount(config.Account{
-		Label:        label,
-		Cookies:      cookies,
-		Domain:       domain,
-		DomainSource: source,
-		Mode:         string(zlib.ClientModeEAPI),
+		Label:   label,
+		Cookies: cookies,
+		Domain:  domain,
+		Mode:    string(zlib.ClientModeEAPI),
 	})
 	if err != nil {
 		return config.Account{}, 0, fmt.Errorf("save imported session: %w", err)

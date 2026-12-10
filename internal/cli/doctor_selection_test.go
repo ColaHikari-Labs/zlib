@@ -2,58 +2,29 @@ package cli
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/heartleo/zlib/internal/config"
 	zlib "github.com/heartleo/zlib/internal/zlib"
 )
 
-// doctorSelectionFixture is one setup both doctor surfaces read: a
-// working-directory .env pins the domain, so the run is pinned to z-lib.gl and
-// the page has to name the file and the line holding the pin.
-func doctorSelectionFixture(t *testing.T) (domainChoice, []zlib.DomainCheck) {
-	t.Helper()
+// Both doctor surfaces carry the same selection line and one reason per
+// candidate. The line names the mode and the pool, never a pin: nothing decides
+// the domain but the pool.
+func TestDoctorReportsTheSameSelectionOnBothSurfaces(t *testing.T) {
 	clearDomainEnvironment(t)
-	dir := t.TempDir()
-	env := filepath.Join(dir, ".env")
-	if err := os.WriteFile(env, []byte("# local\n"+zlib.EnvDomain+"=https://z-lib.gl\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(dir)
-	// A set-but-empty variable would stop godotenv from loading the file, so
-	// clear it outright rather than to "".
-	if err := os.Unsetenv(zlib.EnvDomain); err != nil {
-		t.Fatal(err)
-	}
-	if err := loadDotEnv(); err != nil {
-		t.Fatal(err)
-	}
-
-	choice := resolveDomain(config.Session{})
-	if choice.Domain != "https://z-lib.gl" || choice.Pin != pinEnvFile || choice.PinPath != env {
-		t.Fatalf("fixture did not pin through the working-directory .env: %+v", choice)
-	}
+	choice := runDomain{Domain: "https://z-lib.gl", Remembered: true}
 	checks := []zlib.DomainCheck{
 		{Domain: "https://z-lib.gl", Status: zlib.DomainStatusHealthy, FinalURL: "https://z-lib.gl/eapi", ZLibEAPI: true},
 		{Domain: "https://z-lib.sk", Status: zlib.DomainStatusChallenged},
 		{Domain: "https://zlib.bz", Status: zlib.DomainStatusDiamWallBlocked, HTTPStatus: 513},
 	}
-	return choice, checks
-}
+	selection := doctorSelectionFor(choice, checks, nil)
 
-// Both doctor surfaces carry the same selection line and one reason per
-// candidate, and the line names the working-directory .env holding the pin.
-func TestDoctorReportsTheSameSelectionOnBothSurfaces(t *testing.T) {
-	choice, checks := doctorSelectionFixture(t)
-	selection := doctorSelectionFor(choice, checks)
-
-	want := "Selection: z-lib.gl · pinned · pin: " + zlib.EnvDomain + " in " + choice.PinPath + ":2" +
-		"; choose Automatic in `zlib config` to release it" +
+	want := "Selection: z-lib.gl · automatic (pool), remembered" +
 		" · z-lib.sk: challenge · zlib.bz: anti-bot"
 	if selection.Line != want {
 		t.Fatalf("selection line = %q, want %q", selection.Line, want)
@@ -74,7 +45,7 @@ func TestDoctorReportsTheSameSelectionOnBothSurfaces(t *testing.T) {
 		t.Fatalf("doctor table lost a reason:\n%s", table)
 	}
 
-	model := newDoctorPageModel([]string{"https://z-lib.gl", "https://z-lib.sk", "https://zlib.bz"}, "", choice, nil)
+	model := newDoctorPageModel([]string{"https://z-lib.gl", "https://z-lib.sk", "https://zlib.bz"}, "", choice, nil, nil)
 	defer model.stop()
 	next, _ := model.Update(tea.WindowSizeMsg{Width: 420, Height: 30})
 	model = next.(doctorPageModel)
@@ -84,17 +55,14 @@ func TestDoctorReportsTheSameSelectionOnBothSurfaces(t *testing.T) {
 	if !strings.Contains(page, selection.Line) {
 		t.Fatalf("doctor page lost the selection line %q:\n%s", selection.Line, page)
 	}
-	if !strings.Contains(page, "reachable, not first") && !strings.Contains(page, "challenge") {
+	if !strings.Contains(page, "challenge") {
 		t.Fatalf("doctor page lost the per-candidate reason:\n%s", page)
-	}
-	if !strings.Contains(page, choice.PinPath) {
-		t.Fatalf("doctor page did not name the pinned file:\n%s", page)
 	}
 }
 
 // The reasons a report carries are the words the design names, not free text.
 func TestDoctorSelectionNamesEveryReason(t *testing.T) {
-	choice := domainChoice{Domain: "https://z-lib.gd", Remembered: true, Automatic: true}
+	choice := runDomain{Domain: "https://z-lib.gd", Remembered: true}
 	checks := []zlib.DomainCheck{
 		{Domain: "https://z-lib.gd", Status: zlib.DomainStatusHealthy, ZLibEAPI: true},
 		{Domain: "https://z-lib.gl", Status: zlib.DomainStatusHealthy, ZLibEAPI: true},
@@ -102,7 +70,7 @@ func TestDoctorSelectionNamesEveryReason(t *testing.T) {
 		{Domain: "https://z-lib.by", Status: zlib.DomainStatusHealthy},
 		{Domain: "https://z-lib.fm", Status: zlib.DomainStatusNetworkError},
 	}
-	selection := doctorSelectionFor(choice, checks)
+	selection := doctorSelectionFor(choice, checks, nil)
 	if !strings.Contains(selection.Line, "automatic (pool), remembered") {
 		t.Fatalf("selection line does not name the mode: %q", selection.Line)
 	}
@@ -115,6 +83,29 @@ func TestDoctorSelectionNamesEveryReason(t *testing.T) {
 		if selection.Reasons[domain] != want {
 			t.Fatalf("reason for %s = %q, want %q", domain, selection.Reasons[domain], want)
 		}
+	}
+}
+
+// A host whose last download failed is explained with that reason, even though
+// its probe answers: the mark is what orders the pool past it.
+func TestDoctorSelectionReportsADemotedCandidate(t *testing.T) {
+	clearDomainEnvironment(t)
+	choice := runDomain{Domain: "https://z-lib.gd", Selected: true}
+	checks := []zlib.DomainCheck{
+		{Domain: "https://z-lib.gd", Status: zlib.DomainStatusHealthy, ZLibEAPI: true},
+		{Domain: "https://z-lib.gl", Status: zlib.DomainStatusHealthy, ZLibEAPI: true},
+	}
+	demotions := map[string]time.Time{"z-lib.gl": time.Now()}
+	selection := doctorSelectionFor(choice, checks, demotions)
+	if selection.Reasons["https://z-lib.gl"] != zlib.DomainReasonDemoted {
+		t.Fatalf("reason = %q, want %q", selection.Reasons["https://z-lib.gl"], zlib.DomainReasonDemoted)
+	}
+	if !strings.Contains(selection.Line, "z-lib.gl: "+string(zlib.DomainReasonDemoted)) {
+		t.Fatalf("selection line = %q, want the demotion reason", selection.Line)
+	}
+	table := ansi.Strip(doctorTable(selection, checks))
+	if !strings.Contains(table, "demoted after a failed download") {
+		t.Fatalf("doctor table lost the demotion reason:\n%s", table)
 	}
 }
 

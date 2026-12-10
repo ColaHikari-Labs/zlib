@@ -80,7 +80,6 @@ func TestCommandLineMistakesAreUsageErrors(t *testing.T) {
 // than after the user has filled it in.
 func TestSearchWithoutQueryChecksSessionBeforeForm(t *testing.T) {
 	isolateConfigHome(t)
-	t.Setenv(zlib.EnvDomain, "")
 	// RunE directly: executing rootCmd here changes how later tests see it.
 	err := searchCmd.RunE(searchCmd, nil)
 	if !errors.Is(err, errNotLoggedIn) {

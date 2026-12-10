@@ -44,7 +44,7 @@ type settingsSection struct {
 }
 
 var settingsSections = []settingsSection{
-	{"NETWORK", "network", []string{zlib.EnvDomain, zlib.EnvProxy}},
+	{"NETWORK", "network", []string{zlib.EnvProxy}},
 	{"DOWNLOADS", "download", []string{downloadDirEnvVar, zlib.EnvRetries}},
 	{"SEARCH", "search", []string{searchExtensionsEnv}},
 	{"KINDLE", "kindle", kindleSettingKeys},
@@ -53,7 +53,6 @@ var settingsSections = []settingsSection{
 }
 
 var settingLabels = map[string]string{
-	zlib.EnvDomain:      "Domain",
 	zlib.EnvProxy:       "Proxy URL",
 	downloadDirEnvVar:   "Default directory",
 	searchExtensionsEnv: "Default formats",
@@ -310,7 +309,7 @@ func (m *settingsModel) edit(key string) tea.Cmd {
 	m.editAction = 0
 	v := m.value(key)
 	value := v.Value
-	if (v.Source == "Default" && !isKindleSetting(key)) || (key == zlib.EnvDomain && v.Source == "Saved session") {
+	if v.Source == "Default" && !isKindleSetting(key) {
 		value = v.Saved
 	}
 	if isSecretSetting(key) {
@@ -482,7 +481,7 @@ func (m *settingsModel) save(value string) {
 		// Explicit process and working-directory settings keep precedence.
 	} else if v.Source == "Global configuration" {
 		_ = os.Setenv(m.key, v.Value)
-	} else if v.Source == "Default" || v.Source == "Saved session" || v.alias {
+	} else if v.Source == "Default" || v.alias {
 		// An alias value means nothing is left under this key.
 		_ = os.Unsetenv(m.key)
 	}
@@ -856,10 +855,6 @@ func (m settingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				switch key := keys[m.cursor]; key {
-				case zlib.EnvDomain:
-					m.returnPage = m.page
-					m.returnCursor = m.cursor
-					return m, m.openDomains()
 				case wereadAccountKey:
 					return m, m.openWeReadAccount()
 				default:
@@ -954,7 +949,7 @@ func (m settingsModel) settingsListView(width, height int, title string) tea.Vie
 	helpModel.Styles.ShortKey = lipgloss.NewStyle().Foreground(currentTheme.Accent)
 	helpModel.Styles.ShortDesc = lipgloss.NewStyle().Foreground(currentTheme.Muted)
 	enter := "edit"
-	if key := m.selectedSetting().Key; key == wereadAccountKey || key == zlib.EnvDomain {
+	if key := m.selectedSetting().Key; key == wereadAccountKey {
 		enter = "open"
 	}
 	footer := helpModel.ShortHelpView([]keys.Binding{uiKey("esc", "back"), uiKey("enter", enter), uiKey("↑/↓", "select")})

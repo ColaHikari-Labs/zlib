@@ -128,6 +128,9 @@ func (c *Client) OpenDownload(ctx context.Context, downloadURL string) (*Downloa
 		}
 		return nil, err
 	}
+	// The stream opened, so the mirror answered: a mark from an earlier failure
+	// no longer applies.
+	c.ClearDomainDemotion(domainHost(c.Domain()))
 	return &DownloadStream{
 		Body:          &stallBody{body: resp.Body, ctx: ctx, cancel: cancel, stall: stall},
 		Filename:      filename,
@@ -163,8 +166,23 @@ func (b *stallBody) Close() error {
 	return err
 }
 
+// callerStopped reports whether the caller ended the transfer itself. A mark
+// would blame the mirror for the caller's own cancellation or deadline.
+func callerStopped(ctx context.Context) bool {
+	cause := context.Cause(ctx)
+	return errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded)
+}
+
+// errDownloadRead marks a failure inside the response body, as opposed to a
+// local write error: only the mirror's own stream is the mirror's fault.
+var errDownloadRead = errors.New("download body read failed")
+
 // openFile performs the request half of a download: it resolves the file link,
 // opens it and checks the answer is the book. The caller owns resp.Body.
+//
+// Failures after the link resolved are the mirror's: they demote it, so the
+// next run tries the other candidates first. A link that never resolved is not
+// recorded here, because another mirror may answer it.
 func (c *Client) openFile(ctx context.Context, downloadURL string, stall *stallWatch) (*http.Response, string, error) {
 	resolvedURL, err := c.resolveEAPIFileURL(ctx, downloadURL)
 	if err != nil {
@@ -182,15 +200,20 @@ func (c *Client) openFile(ctx context.Context, downloadURL string, stall *stallW
 
 	resp, err := c.openDownload(ctx, dlClient, downloadURL, stall)
 	if err != nil {
+		if !callerStopped(ctx) {
+			c.DemoteDomain(domainHost(c.Domain()))
+		}
 		return nil, "", err
 	}
 	if resp.StatusCode != http.StatusOK {
 		drainAndClose(resp.Body)
+		c.DemoteDomain(domainHost(c.Domain()))
 		return nil, "", fmt.Errorf("%w: HTTP %d", ErrDownloadFailed, resp.StatusCode)
 	}
 	filename := sanitizeFilename(filenameFromResponse(resp, downloadURL))
 	if err := rejectWebPage(resp, filename); err != nil {
 		_ = resp.Body.Close()
+		c.DemoteDomain(domainHost(c.Domain()))
 		return nil, "", err
 	}
 	return resp, filename, nil
@@ -206,8 +229,22 @@ func (c *Client) download(ctx context.Context, downloadURL, destDir string, prog
 	destPath := filepath.Join(destDir, filename)
 	written, err := saveDownload(resp, destPath, progressFn)
 	if err != nil {
-		return DownloadResult{}, err
+		if !errors.Is(err, errDownloadRead) {
+			return DownloadResult{}, err
+		}
+		// The body failed after the link resolved, so the mirror's stream is at
+		// fault unless the caller stopped the transfer.
+		if callerStopped(ctx) {
+			return DownloadResult{}, err
+		}
+		cause := context.Cause(ctx)
+		c.DemoteDomain(domainHost(c.Domain()))
+		if cause != nil && !errors.Is(err, cause) {
+			return DownloadResult{}, fmt.Errorf("%w: %w", ErrDownloadFailed, cause)
+		}
+		return DownloadResult{}, fmt.Errorf("%w: %w", ErrDownloadFailed, err)
 	}
+	c.ClearDomainDemotion(domainHost(c.Domain()))
 	return DownloadResult{FilePath: destPath, Size: written}, nil
 }
 
@@ -271,7 +308,7 @@ func saveDownload(resp *http.Response, destPath string, progressFn func(written,
 			break
 		}
 		if readErr != nil {
-			return 0, readErr
+			return 0, fmt.Errorf("%w: %w", errDownloadRead, readErr)
 		}
 	}
 

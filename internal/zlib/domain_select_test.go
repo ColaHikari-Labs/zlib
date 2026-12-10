@@ -18,7 +18,7 @@ import (
 // it is not one of them and never a host a probe result mentions.
 func TestRankDomainCandidatesUsesOnlyThePool(t *testing.T) {
 	pool := KnownDomains()
-	got := rankDomainCandidates(pool, "", nil, nil)
+	got := rankDomainCandidates(pool, "", nil, nil, nil)
 	if !slices.Equal(got, pool) {
 		t.Fatalf("rankDomainCandidates() = %v, want pool order %v", got, pool)
 	}
@@ -26,7 +26,7 @@ func TestRankDomainCandidatesUsesOnlyThePool(t *testing.T) {
 	checks := map[string]DomainCheck{
 		"https://outside.example": {Domain: "https://outside.example", Status: DomainStatusHealthy, ZLibEAPI: true},
 	}
-	got = rankDomainCandidates(pool[:2], "https://outside.example", checks, map[string]bool{"https://outside.example": true})
+	got = rankDomainCandidates(pool[:2], "https://outside.example", checks, map[string]bool{"https://outside.example": true}, nil)
 	if !slices.Equal(got, pool[:2]) {
 		t.Fatalf("rankDomainCandidates() = %v, want only the two pool members %v", got, pool[:2])
 	}
@@ -40,13 +40,13 @@ func TestRankDomainCandidatesPutsHealthyFirstAndTheCurrentDomainBeforeThat(t *te
 		"https://a.example": {Domain: "https://a.example", Status: DomainStatusNetworkError},
 		"https://c.example": {Domain: "https://c.example", Status: DomainStatusHealthy, ZLibEAPI: true},
 	}
-	got := rankDomainCandidates(pool, "", checks, nil)
+	got := rankDomainCandidates(pool, "", checks, nil, nil)
 	want := []string{"https://c.example", "https://b.example", "https://d.example", "https://a.example"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rankDomainCandidates() = %v, want %v", got, want)
 	}
 
-	got = rankDomainCandidates(pool, "https://b.example", checks, nil)
+	got = rankDomainCandidates(pool, "https://b.example", checks, nil, nil)
 	want = []string{"https://b.example", "https://c.example", "https://d.example", "https://a.example"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rankDomainCandidates() with a current domain = %v, want %v", got, want)
@@ -57,7 +57,7 @@ func TestRankDomainCandidatesPutsHealthyFirstAndTheCurrentDomainBeforeThat(t *te
 // attempt per run rather than one per request.
 func TestRankDomainCandidatesMovesFailedDomainsLast(t *testing.T) {
 	pool := []string{"https://a.example", "https://b.example", "https://c.example"}
-	got := rankDomainCandidates(pool, "https://a.example", nil, map[string]bool{"https://a.example": true})
+	got := rankDomainCandidates(pool, "https://a.example", nil, map[string]bool{"https://a.example": true}, nil)
 	want := []string{"https://b.example", "https://c.example", "https://a.example"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rankDomainCandidates() = %v, want %v", got, want)
@@ -317,5 +317,60 @@ func TestOnlyDomainSelectionReportsThePoolAsExhausted(t *testing.T) {
 		if strings.Contains(string(body), "ErrDomainPoolExhausted") {
 			t.Errorf("%s reports ErrDomainPoolExhausted; only SelectDomain may", name)
 		}
+	}
+}
+
+// A remembered domain whose last download failed does not decide the run: the
+// pool is probed, because the remembered answer is the one known to disappoint.
+func TestSelectDomainProbesWhenTheRememberedDomainIsDemoted(t *testing.T) {
+	pool := []string{"https://a.example", "https://b.example"}
+	probe := &probeRecorder{results: map[int]DomainCheck{
+		1: {Domain: pool[1], Status: DomainStatusHealthy, ZLibEAPI: true},
+	}}
+
+	selection, err := SelectDomain(t.Context(), DomainSelectOptions{
+		Pool:       pool,
+		Remembered: pool[0],
+		Demotions:  map[string]time.Time{domainHost(pool[0]): time.Now()},
+		Probe:      probe.probe,
+	})
+	if err != nil {
+		t.Fatalf("SelectDomain() error = %v", err)
+	}
+	if selection.Remembered {
+		t.Fatalf("SelectDomain() = %+v, want a probe instead of the remembered domain", selection)
+	}
+	if selection.Domain != pool[1] {
+		t.Errorf("Domain = %q, want the healthy unmarked %q", selection.Domain, pool[1])
+	}
+	if got := atomic.LoadInt32(&probe.calls); got != 1 {
+		t.Errorf("probed %d times, want 1", got)
+	}
+	if got := selection.Candidates[0].Reason; got != DomainReasonDemoted {
+		t.Errorf("demoted reason = %q, want %q", got, DomainReasonDemoted)
+	}
+}
+
+// A mark orders candidates; it never removes the only one. With a single
+// demoted pool member the selection still answers with it.
+func TestSelectDomainReturnsASingleDemotedCandidate(t *testing.T) {
+	pool := []string{"https://only.example"}
+	probe := &probeRecorder{results: map[int]DomainCheck{
+		0: {Domain: pool[0], Status: DomainStatusHealthy, ZLibEAPI: true},
+	}}
+
+	selection, err := SelectDomain(t.Context(), DomainSelectOptions{
+		Pool:      pool,
+		Demotions: map[string]time.Time{domainHost(pool[0]): time.Now()},
+		Probe:     probe.probe,
+	})
+	if err != nil {
+		t.Fatalf("SelectDomain() error = %v", err)
+	}
+	if selection.Domain != pool[0] {
+		t.Fatalf("Domain = %q, want the only candidate", selection.Domain)
+	}
+	if selection.Candidates[0].Reason != DomainReasonDemoted {
+		t.Errorf("reason = %q, want %q", selection.Candidates[0].Reason, DomainReasonDemoted)
 	}
 }

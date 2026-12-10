@@ -219,7 +219,6 @@ func TestShellEscAfterDomainSwitchReturnsHome(t *testing.T) {
 	if err := os.WriteFile(path, []byte(session), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(zlib.EnvDomain, "")
 	m := newShellModel()
 	m.signedIn = true
 	m, _ = shellStep(m, tea.WindowSizeMsg{Width: 100, Height: 30})

@@ -17,8 +17,9 @@ import (
 )
 
 // The domain page lists every domain zlib may use, the user's own mirrors
-// first, each with the result of an unauthenticated check, and lets the user
-// pick one, add a mirror (verified, then confirmed) or remove one.
+// first, each with the result of an unauthenticated check. It reports; it does
+// not choose. The pool picks the domain, the last run's saves it, and the user
+// adds or removes the mirrors that join the pool.
 
 type settingsMirrorCheckMsg struct {
 	generation int
@@ -30,11 +31,6 @@ type settingsMirrorCheckMsg struct {
 // settingsStartProbeMsg starts the domain check when the model opens on the
 // domain page (see settingsModel.Init).
 type settingsStartProbeMsg struct{}
-
-// domainAutomaticCursor is the cursor position of the automatic row, which
-// sits above the domain list and releases the domain pin. It is not a domain,
-// so it is never probed, sorted or saved: a cursor below zero means it.
-const domainAutomaticCursor = -1
 
 // domainCandidates lists the user's mirrors, then the built-in domains, plus
 // the current domain when it is trusted but not otherwise listed.
@@ -52,33 +48,27 @@ func (m settingsModel) domainCandidates() []string {
 	return candidates
 }
 
-// domainPageSubtitle says what decides the domain right now: the pool, or a pin
-// the user has to release deliberately.
+// domainPageSubtitle says where the next run starts. The pool decides, and what
+// the page shows is the domain the last run ended on.
 func domainPageSubtitle(current string) string {
 	if current == "" {
-		return "Current: Automatic (pool)"
+		return "Current: none yet · the pool picks one on the next request"
 	}
-	host := bookCell(strings.TrimPrefix(current, "https://"))
-	pin, _ := domainPinFor(current)
-	if pin == pinNone {
-		if session, err := config.LoadSession(); err != nil || session.DomainSource != config.DomainSourceUser {
-			return "Current: " + host + " (●)"
-		}
-	}
-	return "Current: " + host + " (●) · pinned"
+	return "Current: " + bookCell(strings.TrimPrefix(current, "https://")) + " (●)"
 }
 
-// currentDomain is the saved domain in origin form, or "" when unset.
+// currentDomain is the saved domain in origin form, or "" when nothing is
+// saved. It comes from the session, never from a setting: the page reports what
+// the last run used.
 func (m settingsModel) currentDomain() string {
-	current, err := zlib.ParseAllowedDomain(m.value(zlib.EnvDomain).Value)
+	session, err := config.LoadSession()
 	if err != nil {
 		return ""
 	}
-	return current
+	return strings.TrimRight(strings.TrimSpace(session.Domain), "/")
 }
 
 func (m settingsModel) currentDomainIndex() int {
-	// An unset domain belongs on the automatic row.
 	return slices.Index(m.domains, m.currentDomain())
 }
 
@@ -165,7 +155,7 @@ func (m *settingsModel) openDomains() tea.Cmd {
 	m.page = "domain"
 	m.message = ""
 	m.domains = m.domainCandidates()
-	m.cursor = m.currentDomainIndex()
+	m.cursor = max(0, m.currentDomainIndex())
 	m.checks = nil
 	return m.probe(m.effectiveProxy(), "domain")
 }
@@ -220,21 +210,6 @@ func (m settingsModel) handleMirrorCheck(msg settingsMirrorCheckMsg) (settingsMo
 	m.mirrorTarget = msg.origin
 	m.mirrorFocused = false
 	return m, nil
-}
-
-// useAutomatic releases the pin: the config-dir assignment goes away, leaving
-// no line rather than a blank one, and the session records a pool choice so the
-// next run may pick another mirror. A working-directory .env is never written.
-func (m *settingsModel) useAutomatic() {
-	m.key = zlib.EnvDomain
-	if err := markSessionPoolChosen(); err != nil {
-		m.message = "Could not unpin the saved login: " + safeText(err.Error())
-		return
-	}
-	m.save("")
-	if m.message == "Saved" {
-		m.message = "Automatic: the pool picks the domain"
-	}
 }
 
 // updateDomainKeys handles keys for the domain page, the add-mirror form and
@@ -293,9 +268,7 @@ func (m settingsModel) updateDomainKeys(msg tea.KeyPressMsg) (settingsModel, tea
 	}
 	switch k {
 	case "up", "k", "shift+tab":
-		// Above the first domain is the automatic row, which the generic list
-		// keys clamp away from.
-		m.cursor = max(domainAutomaticCursor, m.cursor-1)
+		m.cursor = max(0, m.cursor-1)
 		return m, nil, true
 	case "down", "j", "tab":
 		m.cursor = min(max(0, len(m.domains)-1), m.cursor+1)
@@ -325,10 +298,6 @@ func (m settingsModel) updateDomainKeys(msg tea.KeyPressMsg) (settingsModel, tea
 		if len(m.domains) == 0 {
 			return m, nil, true
 		}
-		if m.cursor < 0 {
-			m.message = "Automatic is not a mirror; pick a mirror row to remove"
-			return m, nil, true
-		}
 		target := m.domains[m.cursor]
 		if !isUserMirror(target) {
 			m.message = "Built-in domains cannot be removed; only your mirrors can"
@@ -342,23 +311,9 @@ func (m settingsModel) updateDomainKeys(msg tea.KeyPressMsg) (settingsModel, tea
 		if len(m.domains) == 0 {
 			return m, nil, true
 		}
-		if m.cursor < 0 {
-			m.useAutomatic()
-			return m, nil, true
-		}
-		domain := m.domains[m.cursor]
-		check, checked := m.checks[domain]
-		if !checked {
-			m.message = "Still checking " + strings.TrimPrefix(domain, "https://") + "; press r to check again"
-			return m, nil, true
-		}
-		origin, ok := usableOrigin(check)
-		if !ok {
-			m.message = strings.TrimPrefix(domain, "https://") + " is unavailable. Choose an available domain or press r."
-			return m, nil, true
-		}
-		m.key = zlib.EnvDomain
-		m.save(origin)
+		// The page reports; it does not set the domain. Saying so beats a key
+		// that appears to do nothing.
+		m.message = "The pool picks the domain; a row shows what answered, and r checks again"
 		return m, nil, true
 	}
 	return m, nil, false
@@ -382,7 +337,7 @@ func (m settingsModel) confirmMirror() (settingsModel, tea.Cmd, bool) {
 		m.domains = m.domainCandidates()
 		m.cursor = max(0, slices.Index(m.domains, target))
 		m.sortDomains()
-		m.message = "Trusted " + host + " · Enter uses it"
+		m.message = "Trusted " + host + " · the pool may pick it"
 		return m, m.resumeDomainCheck(), true
 	case "remove":
 		current := isCurrentDomain(target)
@@ -441,22 +396,6 @@ func (m settingsModel) domainView(w, h int) tea.View {
 			mirrorCount++
 		}
 	}
-	// The automatic row is the pool: taking it means no pin decides the domain.
-	note := muted.Render("  · the pool picks and remembers")
-	if m.cursor < 0 {
-		selected = len(lines)
-		marker := "  "
-		if current == "" {
-			marker = "● "
-		}
-		lines = append(lines, styledListRow("  "+marker+"Automatic"+note, true, w, currentTheme))
-	} else {
-		marker := "  "
-		if current == "" {
-			marker = lipgloss.NewStyle().Foreground(currentTheme.Success).Render("● ")
-		}
-		lines = append(lines, "  "+lipgloss.NewStyle().Foreground(currentTheme.Accent).Render(marker)+lipgloss.NewStyle().Foreground(currentTheme.Title).Render("Automatic")+note)
-	}
 	lines = append(lines, "", section.Render("  YOUR MIRRORS"))
 	if mirrorCount == 0 {
 		lines = append(lines, muted.Render("  None yet · press a to add a mirror you trust"))
@@ -512,7 +451,7 @@ func (m settingsModel) domainView(w, h int) tea.View {
 			status += " · " + m.message
 		}
 	}
-	controls := []keys.Binding{uiKey("esc", "back"), uiKey("enter", "use"), uiKey("a", "add mirror"), uiKey("d", "remove"), uiKey("r", "check again")}
+	controls := []keys.Binding{uiKey("esc", "back"), uiKey("a", "add mirror"), uiKey("d", "remove"), uiKey("r", "check again")}
 	v := screenView(w, h, title, subtitle, strings.Join(lines, "\n"), status, controls...)
 	return m.withMirrorConfirm(v, w, h)
 }
@@ -526,7 +465,7 @@ func (m settingsModel) withMirrorConfirm(v tea.View, w, h int) tea.View {
 	case "remove":
 		note := "zlib will stop sending your login to it."
 		if isCurrentDomain(m.mirrorTarget) {
-			note = "It is your current domain; choose another after removing it."
+			note = "It is your current domain; the pool picks another after it is removed."
 		}
 		v.Content = confirmationDialog(v.Content, w, h, "Remove this mirror?", host, "", note, "Remove", m.mirrorFocused, true)
 	}

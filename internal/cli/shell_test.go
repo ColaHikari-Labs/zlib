@@ -485,11 +485,13 @@ func isolateShellSession(t *testing.T) string {
 	return path
 }
 
-// withLoginDomain gives a test a configured domain, so /login opens its form
-// instead of the domain picker that a first run gets.
+// withLoginDomain gives a test a configured domain: the round trip to store it
+// and read it back is what a signed-in shell has.
 func withLoginDomain(t *testing.T) {
 	t.Helper()
-	t.Setenv(zlib.EnvDomain, zlib.DefaultDomain)
+	if err := config.SaveSession(config.Session{Domain: zlib.DefaultDomain}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestShellStartsOnLoginWithoutSession(t *testing.T) {
@@ -739,7 +741,6 @@ func TestShellLoginStopsBeforeSavingWhenCancelled(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	t.Setenv(zlib.EnvDomain, "https://z-lib.gd")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // a cancelled context fails before any request leaves the machine
 	if got := shellLogin(ctx, []formField{{value: "reader@example.com"}, {value: "secret"}}); got.err == nil {

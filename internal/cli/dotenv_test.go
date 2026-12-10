@@ -30,19 +30,19 @@ func unsetEnvForTest(t *testing.T, key string) {
 func TestLoadDotEnvFromLoadsMissingVariables(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".env")
-	if err := os.WriteFile(path, []byte("ZLIB_DOMAIN=https://example.invalid\nZLIB_SMTP_PWD=secret\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(legacyDomainEnv+"=https://example.invalid\nZLIB_SMTP_PWD=secret\n"), 0600); err != nil {
 		t.Fatalf("failed to write .env: %v", err)
 	}
 
-	unsetEnvForTest(t, "ZLIB_DOMAIN")
+	unsetEnvForTest(t, legacyDomainEnv)
 	unsetEnvForTest(t, "ZLIB_SMTP_PWD")
 
 	if err := loadDotEnvFrom(dir); err != nil {
 		t.Fatalf("expected .env to load: %v", err)
 	}
 
-	if got := os.Getenv("ZLIB_DOMAIN"); got != "https://example.invalid" {
-		t.Fatalf("expected ZLIB_DOMAIN from .env, got %q", got)
+	if got := os.Getenv(legacyDomainEnv); got != "https://example.invalid" {
+		t.Fatalf("expected the old domain variable from .env, got %q", got)
 	}
 	if got := os.Getenv("ZLIB_SMTP_PWD"); got != "secret" {
 		t.Fatalf("expected ZLIB_SMTP_PWD from .env, got %q", got)
@@ -52,17 +52,17 @@ func TestLoadDotEnvFromLoadsMissingVariables(t *testing.T) {
 func TestLoadDotEnvFromDoesNotOverrideExistingVariables(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".env")
-	if err := os.WriteFile(path, []byte("ZLIB_DOMAIN=https://example.invalid\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(legacyDomainEnv+"=https://example.invalid\n"), 0600); err != nil {
 		t.Fatalf("failed to write .env: %v", err)
 	}
 
-	t.Setenv("ZLIB_DOMAIN", "https://already-set.invalid")
+	t.Setenv(legacyDomainEnv, "https://already-set.invalid")
 
 	if err := loadDotEnvFrom(dir); err != nil {
 		t.Fatalf("expected .env to load: %v", err)
 	}
 
-	if got := os.Getenv("ZLIB_DOMAIN"); got != "https://already-set.invalid" {
+	if got := os.Getenv(legacyDomainEnv); got != "https://already-set.invalid" {
 		t.Fatalf("expected existing env var to win, got %q", got)
 	}
 }
@@ -121,22 +121,29 @@ func TestLoadDotEnvPrefersWorkingDirOverConfigDir(t *testing.T) {
 	}
 }
 
-// Regression guard for #15: ZLIB_DOMAIN used to be read in a package init(),
-// which runs before Execute() loads .env, so a .env-configured mirror was
-// silently ignored and every request went to the built-in default domain.
-func TestDotEnvDomainReachesNewClient(t *testing.T) {
+// An old .env line no longer names a domain: the pool picks one, and the file
+// is left alone so an older zlib still reads it.
+func TestAnOldDotEnvLineNoLongerNamesADomain(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".env")
-	if err := os.WriteFile(path, []byte("ZLIB_DOMAIN=https://mirror.invalid\n"), 0600); err != nil {
+	body := legacyDomainEnv + "=https://mirror.invalid\n"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatalf("failed to write .env: %v", err)
 	}
-	unsetEnvForTest(t, "ZLIB_DOMAIN")
+	unsetEnvForTest(t, legacyDomainEnv)
 
 	if err := loadDotEnvFrom(dir); err != nil {
 		t.Fatalf("loadDotEnvFrom() error = %v", err)
 	}
 
-	if got := zlib.NewClient().Domain(); got != "https://mirror.invalid" {
-		t.Fatalf("NewClient().Domain() = %q, want %q", got, "https://mirror.invalid")
+	if got := zlib.NewClient().Domain(); got != zlib.DefaultDomain {
+		t.Fatalf("NewClient().Domain() = %q, want %q", got, zlib.DefaultDomain)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the .env file went away: %v", err)
+	}
+	if string(after) != body {
+		t.Fatalf(".env changed to %q", after)
 	}
 }

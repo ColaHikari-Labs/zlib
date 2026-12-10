@@ -24,7 +24,7 @@ func TestSettingsCommandRoutesAndJSON(t *testing.T) {
 		args  []string
 		count int
 	}{
-		{[]string{"config"}, 17}, {[]string{"config", "network"}, 2},
+		{[]string{"config"}, 16}, {[]string{"config", "network"}, 1},
 		{[]string{"config", "metadata"}, 5}, {[]string{"config", "metadata", "google-key"}, 1}, {[]string{"config", "metadata", "sources"}, 1}, {[]string{"config", "metadata", "results"}, 1}, {[]string{"config", "metadata", "filename"}, 1}, {[]string{"config", "metadata", "weread-key"}, 1},
 		{[]string{"config", "network", "domain"}, 1}, {[]string{"config", "network", "proxy"}, 1},
 		{[]string{"config", "download"}, 2}, {[]string{"config", "download", "directory"}, 1},
@@ -76,9 +76,6 @@ func TestSettingsSaveValidationAndLiveReload(t *testing.T) {
 	m = next.(settingsModel)
 	if m.value(zlib.EnvRetries).Value != "3" || os.Getenv(zlib.EnvRetries) != "" {
 		t.Fatal("reset failed")
-	}
-	if err := s.save(zlib.EnvDomain, "https://example.com"); err == nil {
-		t.Fatal("untrusted domain saved")
 	}
 	if err := s.save(downloadDirEnvVar, filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("nonexistent directory saved")
@@ -180,12 +177,12 @@ func TestSettingsSourceAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if values[3].Value != "5" || values[3].Saved != "2" || values[3].Source != "Process environment" {
-		t.Fatalf("precedence: %+v", values[3])
+	if values[2].Value != "5" || values[2].Saved != "2" || values[2].Source != "Process environment" {
+		t.Fatalf("precedence: %+v", values[2])
 	}
 	delete(s.env, zlib.EnvRetries)
 	values, _ = s.values()
-	if values[3].Source != "Working-directory .env" {
+	if values[2].Source != "Working-directory .env" {
 		t.Fatal("local source lost")
 	}
 	if strings.Contains(displaySetting(zlib.EnvProxy, "http://user:password@localhost:7890"), "password") {
@@ -240,7 +237,7 @@ func TestSettingsHomeShowsEveryFieldAndReturnsToSelection(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {40, 16}, {32, 12}} {
 		m.width, m.height = size[0], size[1]
 		view := ansi.Strip(m.View().Content)
-		labels := []string{"NETWORK", "Domain", "Proxy URL", "DOWNLOADS", "Default directory", "Download retries", "KINDLE", "Kindle address", "From address", "SMTP host", "SMTP port", "SMTP security"}
+		labels := []string{"NETWORK", "Proxy URL", "DOWNLOADS", "Default directory", "Download retries", "KINDLE", "Kindle address", "From address", "SMTP host", "SMTP port", "SMTP security"}
 		if size[1] < 20 {
 			labels = labels[:3]
 		}
@@ -256,29 +253,15 @@ func TestSettingsHomeShowsEveryFieldAndReturnsToSelection(t *testing.T) {
 			t.Fatal("proxy credentials visible on settings home")
 		}
 	}
-	next, _ := m.Update(key("down"))
-	m = next.(settingsModel)
-	next, _ = m.Update(key("enter"))
+	next, _ := m.Update(key("enter"))
 	m = next.(settingsModel)
 	if m.page != "edit" || m.key != zlib.EnvProxy {
 		t.Fatal("proxy row did not open its editor")
 	}
 	next, _ = m.Update(key("esc"))
 	m = next.(settingsModel)
-	if m.page != "home" || m.cursor != 1 {
-		t.Fatal("editor did not return to the selected home row")
-	}
-	next, _ = m.Update(key("home"))
-	m = next.(settingsModel)
-	next, _ = m.Update(key("enter"))
-	m = next.(settingsModel)
-	if m.page != "domain" {
-		t.Fatal("domain row did not open the domain picker")
-	}
-	next, _ = m.Update(key("esc"))
-	m = next.(settingsModel)
 	if m.page != "home" || m.cursor != 0 {
-		t.Fatal("domain picker did not return to settings home")
+		t.Fatal("editor did not return to the selected home row")
 	}
 }
 

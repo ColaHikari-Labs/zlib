@@ -36,7 +36,6 @@ type loginOptions struct {
 	Email      string
 	Password   string
 	CookieFile string
-	Domain     string
 	// Label names the account in `zlib accounts list`. Empty means the label
 	// follows the email address.
 	Label string
@@ -50,7 +49,6 @@ func loginOptionsFromFlags(cmd *cobra.Command) (loginOptions, error) {
 		"email":    &opts.Email,
 		"password": &opts.Password,
 		"cookies":  &opts.CookieFile,
-		"domain":   &opts.Domain,
 		"label":    &opts.Label,
 	} {
 		value, err := cmd.Flags().GetString(name)
@@ -75,35 +73,31 @@ func loginAccount(ctx context.Context, opts loginOptions) (config.Account, bool,
 	}
 	out, errOut := opts.Out, opts.Err
 
-	// --domain is the user's own choice and outranks everything, so it is what
-	// the session records as pinned. Without it the pool decides, and the login
-	// keeps working when the mirror the user used last stops answering.
-	explicitDomain := strings.TrimSpace(opts.Domain) != ""
-	domain, source, err := resolveLoginDomain(ctx, opts.Domain)
+	// The pool decides the domain: the one the last run ended on, or the first
+	// candidate that answers. A login keeps working when the mirror the user
+	// used last stops answering.
+	domain, err := resolveLoginDomain(ctx)
 	if err != nil {
 		return config.Account{}, false, err
 	}
-	choice := loginDomainChoice(domain, source)
 	mode := string(zlib.ClientModeEAPI)
 	if opts.CookieFile != "" {
 		if opts.Email != "" || opts.Password != "" {
 			return config.Account{}, false, fmt.Errorf("--cookies cannot be combined with --email or --password")
 		}
-		resolved, err := resolveEAPIDomain(ctx, choice)
+		resolved, err := resolveEAPIDomain(ctx, domain)
 		if err != nil {
 			return config.Account{}, false, err
 		}
 		if resolved != domain {
 			lipgloss.Fprintf(out, "%s %s redirects to %s; logging in there.\n", colorCyan(symbolInfo), domain, resolved)
 			domain = resolved
-			choice.Domain = resolved
 		}
-		account, count, err := importCookieSession(opts.CookieFile, domain, opts.Label, source, time.Now())
+		account, count, err := importCookieSession(opts.CookieFile, domain, opts.Label, time.Now())
 		if err != nil {
 			return config.Account{}, false, fmt.Errorf("failed to import cookies: %w", err)
 		}
 		lipgloss.Fprintf(out, "%s Imported %d cookies.\n", colorGreen(symbolSuccess), count)
-		recordExplicitDomainPin(out, errOut, domain, explicitDomain)
 		return account, true, nil
 	}
 	// Decide whether to prompt from the flags, before the remembered email is
@@ -131,31 +125,29 @@ func loginAccount(ctx context.Context, opts loginOptions) (config.Account, bool,
 		email, password = fields[0].value, fields[1].value
 	}
 
-	resolved, err := resolveEAPIDomain(ctx, choice)
+	resolved, err := resolveEAPIDomain(ctx, domain)
 	if err != nil {
 		return config.Account{}, false, err
 	}
 	if resolved != domain {
 		lipgloss.Fprintf(out, "%s %s redirects to %s; logging in there.\n", colorCyan(symbolInfo), domain, resolved)
 		domain = resolved
-		choice.Domain = resolved
 	}
 	c := zlib.NewClient()
 	c.SetDomain(domain)
-	// A pool pick may rotate mid-login, so a mirror that starts refusing does
-	// not fail a sign-in the next candidate could have answered.
-	enableDomainRotation(c, source)
+	// The pool may rotate mid-sign-in, so a mirror that starts refusing does
+	// not fail a login the next candidate could have answered.
+	c.SetDomainPool(domainPool())
 	if err := c.LoginEAPI(email, password); err != nil {
 		return config.Account{}, false, fmt.Errorf("login failed: %w", err)
 	}
 
 	account, err := saveAccount(config.Account{
-		Label:        opts.Label,
-		Email:        email,
-		Cookies:      c.Cookies(),
-		Domain:       c.Domain(),
-		DomainSource: source,
-		Mode:         mode,
+		Label:   opts.Label,
+		Email:   email,
+		Cookies: c.Cookies(),
+		Domain:  c.Domain(),
+		Mode:    mode,
 	})
 	if err != nil {
 		return config.Account{}, false, err
@@ -165,27 +157,7 @@ func loginAccount(ctx context.Context, opts loginOptions) (config.Account, bool,
 	}
 
 	lipgloss.Fprintf(out, "%s Logged in successfully.\n", colorGreen(symbolSuccess))
-	recordExplicitDomainPin(out, errOut, c.Domain(), explicitDomain)
 	return account, true, nil
-}
-
-// recordExplicitDomainPin rewrites an existing ZLIB_DOMAIN line in the
-// config-dir .env after `zlib login --domain`, so later commands reach the
-// mirror the login used. It never creates the line: the session already
-// records the choice, and a login must not pin a user who never asked for one.
-// A failure here is reported but not fatal.
-func recordExplicitDomainPin(stdout, stderr io.Writer, domain string, explicit bool) {
-	if !explicit {
-		return
-	}
-	path, changed, err := updateDotEnvDomainIfPresent(domain)
-	if err != nil {
-		lipgloss.Fprintf(stderr, "Could not record %s: %v\n", zlib.EnvDomain, err)
-		return
-	}
-	if changed {
-		lipgloss.Fprintf(stdout, "%s Wrote %s=%s to %s\n", colorCyan(symbolInfo), zlib.EnvDomain, domain, path)
-	}
 }
 
 // eapiProbePath is the unauthenticated endpoint resolveEAPIDomain uses to
@@ -200,16 +172,11 @@ const eapiProbePath = "/eapi/info/domains"
 // 302s to zlib.bz) arrives at the target as a bare GET and comes back 404 --
 // the failure reported in issue #18. Resolving up front is also what keeps the
 // saved session domain on a host the allowlist accepts later.
-func resolveEAPIDomain(ctx context.Context, choice domainChoice) (string, error) {
-	domain := choice.Domain
+func resolveEAPIDomain(ctx context.Context, domain string) (string, error) {
 	check := zlib.ProbeDomainWithOptions(ctx, domain, zlib.DomainProbeOptions{Path: eapiProbePath})
 	if check.Status != zlib.DomainStatusHealthy {
-		// A pin is the user's own choice, so the message names it and the one
-		// action that releases it. A pool pick is ours to fix: point at the
-		// diagnosis, never at setting ZLIB_DOMAIN by hand.
-		if choice.Pinned() {
-			return "", fmt.Errorf("%s is not usable for EAPI (%s). %s.", domain, check.Status, choice.describePin())
-		}
+		// The pool picked this domain, so the pool has to fix it: point at the
+		// diagnosis and name the next step, never at a hand switch.
 		return "", fmt.Errorf("%s is not usable for EAPI (%s); run `zlib doctor` to see which pool domains answer", domain, check.Status)
 	}
 
@@ -230,50 +197,20 @@ func resolveEAPIDomain(ctx context.Context, choice domainChoice) (string, error)
 	return resolved, nil
 }
 
-// resolveLoginDomain picks the domain a sign-in uses and says who chose it:
-// the --domain flag or ZLIB_DOMAIN pins it to the user, and otherwise the same
-// automatic selection a command uses decides, so a first run needs no domain at
-// all.
-func resolveLoginDomain(ctx context.Context, flagDomain string) (string, string, error) {
-	if domain := strings.TrimSpace(flagDomain); domain != "" {
-		allowed, err := parseAllowedDomain(domain)
-		if err != nil {
-			return "", "", fmt.Errorf("EAPI requires an allowed Z-Library domain: %w", err)
-		}
-		return allowed, config.DomainSourceUser, nil
-	}
-	if domain := strings.TrimSpace(os.Getenv(zlib.EnvDomain)); domain != "" {
-		allowed, err := parseAllowedDomain(domain)
-		if err != nil {
-			return "", "", fmt.Errorf("EAPI requires an allowed Z-Library domain in %s: %w", zlib.EnvDomain, err)
-		}
-		return allowed, config.DomainSourceUser, nil
-	}
-
-	// Nothing is pinned, so the saved session decides first — a domain a
-	// previous run remembered, or one the user pinned by logging in with it.
-	// ZLIB_DOMAIN_AUTO=0 keeps login there too, exactly like every other
-	// command, instead of probing the pool.
+// resolveLoginDomain picks the domain a sign-in uses: the same automatic
+// selection a command uses, so a first run needs no domain at all. The saved
+// domain wins while it is not demoted, and otherwise the pool is probed.
+func resolveLoginDomain(ctx context.Context) (string, error) {
 	session, _ := config.LoadSession()
-	if remembered := strings.TrimSpace(session.Domain); remembered != "" {
-		source := config.DomainSourcePool
-		if session.DomainSource == config.DomainSourceUser {
-			source = config.DomainSourceUser
-		}
-		return remembered, source, nil
-	}
-	if !domainAutoEnabled() {
-		return "", "", fmt.Errorf("%w: nothing is saved and %s turns automatic selection off", zlib.ErrNoDomain, zlib.EnvDomainAuto)
-	}
-
-	// The pool is already origins: built-in suffixes or mirrors the user
-	// trusted, both normalized when they were added. Trusting it here is what
-	// lets a pool pick survive a mirror the allowlist no longer names.
-	selection, err := zlib.SelectDomain(ctx, zlib.DomainSelectOptions{Pool: domainPool()})
+	selection, err := zlib.SelectDomain(ctx, zlib.DomainSelectOptions{
+		Pool:       domainPool(),
+		Remembered: strings.TrimSpace(session.Domain),
+		Demotions:  domainFailures(),
+	})
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	return selection.Domain, config.DomainSourcePool, nil
+	return selection.Domain, nil
 }
 
 // rememberedLoginEmail returns the most recently successful login email. It
@@ -304,7 +241,6 @@ func init() {
 	loginCmd.Flags().String("email", "", "Account email")
 	loginCmd.Flags().String("password", "", "Account password")
 	loginCmd.Flags().String("cookies", "", "Import a Netscape cookie file")
-	loginCmd.Flags().String("domain", "", "Login domain (falls back to $ZLIB_DOMAIN)")
 	loginCmd.Flags().String("label", "", "Name for the account in `zlib accounts list` (defaults to the email)")
 	loginCmd.Flags().Bool("eapi", false, "Use EAPI (now the only mode)")
 	loginCmd.Flags().MarkHidden("eapi")

@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 
+	"strings"
+
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/heartleo/zlib/internal/config"
 	zlib "github.com/heartleo/zlib/internal/zlib"
 	"github.com/spf13/cobra"
 )
@@ -28,16 +31,20 @@ func settingsCommand(name, page, key, description string) *cobra.Command {
 		}
 		jsonOut, _ := cmd.Flags().GetBool("json")
 		if jsonOut || !isInteractive() {
-			listPage := page
 			if page == "domain" {
-				listPage = "network"
+				// The domain page reports; there is no setting to apply. The
+				// pool decides, so a scripted read says where a request would
+				// start instead of printing a key nobody should set.
+				v := domainSettingValue()
+				if jsonOut {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode([]settingValue{v})
+				}
+				lipgloss.Fprintf(cmd.OutOrStdout(), "%s: %s\n  Source: %s\n", v.Key, v.Value, v.Source)
+				return nil
 			}
 			var output []settingValue
-			for _, k := range settingsPageKeys(listPage) {
+			for _, k := range settingsPageKeys(page) {
 				v := m.value(k)
-				if page == "domain" && v.Key != zlib.EnvDomain {
-					continue
-				}
 				if key != "" && key != v.Key {
 					continue
 				}
@@ -55,6 +62,22 @@ func settingsCommand(name, page, key, description string) *cobra.Command {
 		}
 		return runSettingsTUI(m, key)
 	}}
+}
+
+// domainCommandShort describes `config network domain`, which reports the
+// domain a request would start on rather than setting one.
+const domainCommandShort = "Show which Z-Library domain requests use"
+
+// domainSettingValue reports the domain a request would start on, for the
+// scripted form of `zlib config network domain`.
+func domainSettingValue() settingValue {
+	session, _ := config.LoadSession()
+	v := settingValue{Key: "domain", Value: "none yet", Source: "Picked by the pool"}
+	if domain := strings.TrimRight(strings.TrimSpace(session.Domain), "/"); domain != "" {
+		v.Value = domain
+		v.Source = "Remembered from the last request"
+	}
+	return v
 }
 
 // runSettingsTUI runs the settings UI on m's page, opening the editor for key
@@ -81,7 +104,7 @@ func init() {
 	root := settingsCommand("config", "home", "", configShort)
 	root.PersistentFlags().Bool("json", false, "Print settings and their sources as JSON")
 	network := settingsCommand("network", "network", "", "Set domain and proxy")
-	network.AddCommand(settingsCommand("domain", "domain", "", "Set Z-Library domain"), settingsCommand("proxy", "network", zlib.EnvProxy, "Set proxy URL"))
+	network.AddCommand(settingsCommand("domain", "domain", "", domainCommandShort), settingsCommand("proxy", "network", zlib.EnvProxy, "Set proxy URL"))
 	download := settingsCommand("download", "download", "", "Set download directory and retries")
 	download.AddCommand(settingsCommand("directory", "download", downloadDirEnvVar, "Set default download directory"), settingsCommand("retries", "download", zlib.EnvRetries, "Set download retry count"))
 	search := settingsCommand("search", "search", "", "Set default search formats")

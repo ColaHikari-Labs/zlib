@@ -239,7 +239,11 @@ func TestDemo(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv(downloadDirEnvVar, books)
-	t.Setenv(zlib.EnvDomain, "")
+	// A leftover domain variable from an older version no longer names one.
+	for _, name := range []string{legacyDomainEnv, legacyDomainAutoEnv} {
+		t.Setenv(name, "")
+		_ = os.Unsetenv(name)
+	}
 	t.Setenv(zlib.EnvProxy, "")
 	cookies := map[string]string{"remix_userid": "1", "remix_userkey": "demo"}
 	if err := config.SaveSession(config.Session{Cookies: cookies, Domain: "https://z-lib.gd", Mode: string(zlib.ClientModeEAPI)}); err != nil {

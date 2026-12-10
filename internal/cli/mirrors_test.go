@@ -15,12 +15,10 @@ import (
 	zlib "github.com/heartleo/zlib/internal/zlib"
 )
 
-// isolateMirrors gives a test its own config dir and mirror set, and clears
-// ZLIB_DOMAIN so a developer .env cannot leak in.
+// isolateMirrors gives a test its own config dir and mirror set.
 func isolateMirrors(t *testing.T, mirrors ...string) {
 	t.Helper()
 	isolateConfigHome(t)
-	t.Setenv(zlib.EnvDomain, "")
 	previous := zlib.UserMirrors()
 	if err := zlib.SetUserMirrors(mirrors); err != nil {
 		t.Fatal(err)
@@ -141,7 +139,9 @@ func TestMirrorsAddExistingIsNoOp(t *testing.T) {
 
 func TestMirrorsRemoveReportsCurrentDomain(t *testing.T) {
 	isolateMirrors(t, "https://mirror.example", "https://other.example")
-	t.Setenv(zlib.EnvDomain, "https://mirror.example")
+	if err := config.SaveSession(config.Session{Domain: "https://mirror.example"}); err != nil {
+		t.Fatal(err)
+	}
 	var out, status bytes.Buffer
 
 	if err := removeMirrorCommand("mirror.example", true, &out, &status); err != nil {

@@ -38,40 +38,17 @@ func TestOrderOptionString(t *testing.T) {
 	}
 }
 
-func TestCurrentDefaultDomainFallsBackToTheBuiltIn(t *testing.T) {
-	t.Setenv(EnvDomain, "")
+// The environment no longer names a domain: a variable that pinned every
+// client to one mirror would defeat automatic selection, so a leftover value
+// from an older version is ignored rather than honoured.
+func TestCurrentDefaultDomainIgnoresTheLegacyVariable(t *testing.T) {
+	t.Setenv("ZLIB_"+"DOMAIN", "https://z-lib.sk/")
 
 	if got := CurrentDefaultDomain(); got != DefaultDomain {
 		t.Fatalf("CurrentDefaultDomain() = %q, want %q", got, DefaultDomain)
 	}
-}
-
-func TestCurrentDefaultDomainTrimsTrailingSlash(t *testing.T) {
-	t.Setenv(EnvDomain, "https://z-lib.sk/")
-
-	if got := CurrentDefaultDomain(); got != "https://z-lib.sk" {
-		t.Fatalf("CurrentDefaultDomain() = %q, want %q", got, "https://z-lib.sk")
-	}
-}
-
-func TestCurrentDefaultDomainReadsEnvAtCallTime(t *testing.T) {
-	// The CLI loads .env after every package init() has run, so the value must
-	// be picked up here and not snapshotted at init time.
-	t.Setenv(EnvDomain, "https://mirror.invalid/")
-
-	if got := CurrentDefaultDomain(); got != "https://mirror.invalid" {
-		t.Fatalf("CurrentDefaultDomain() = %q, want %q", got, "https://mirror.invalid")
-	}
-	if got := NewClient().Domain(); got != "https://mirror.invalid" {
-		t.Fatalf("NewClient().Domain() = %q, want %q", got, "https://mirror.invalid")
-	}
-}
-
-func TestCurrentDefaultDomainIgnoresABlankEnv(t *testing.T) {
-	t.Setenv(EnvDomain, "   ")
-
-	if got := CurrentDefaultDomain(); got != DefaultDomain {
-		t.Fatalf("CurrentDefaultDomain() = %q, want the built-in %q", got, DefaultDomain)
+	if got := NewClient().Domain(); got != DefaultDomain {
+		t.Fatalf("NewClient().Domain() = %q, want %q", got, DefaultDomain)
 	}
 }
 

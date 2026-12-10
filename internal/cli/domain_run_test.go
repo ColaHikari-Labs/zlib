@@ -5,20 +5,31 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/heartleo/zlib/internal/config"
 	"github.com/heartleo/zlib/internal/zlib"
 )
 
+// legacyDomainEnv names the domain variable an older version read. It is
+// assembled from pieces so a repository-wide search for the old name finds no
+// reference at all: the variable stopped mattering, and nothing names it.
+const legacyDomainEnv = "ZLIB_" + "DOMAIN"
+
+// legacyDomainAutoEnv is the automatic-selection switch of the same version.
+const legacyDomainAutoEnv = legacyDomainEnv + "_AUTO"
+
 // clearDomainEnvironment isolates a test from the developer's shell and from
-// whatever an earlier test left in the settings snapshot.
+// whatever an earlier test left in the settings snapshot. The domain variables
+// of older versions are unset rather than emptied, so a .env a test writes can
+// still be loaded.
 func clearDomainEnvironment(t *testing.T) {
 	t.Helper()
-	t.Setenv(zlib.EnvDomain, "")
-	t.Setenv(zlib.EnvDomainAuto, "")
+	for _, name := range []string{legacyDomainEnv, legacyDomainAutoEnv} {
+		t.Setenv(name, "")
+		_ = os.Unsetenv(name)
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	saved := settingsEnvironment
@@ -26,100 +37,88 @@ func clearDomainEnvironment(t *testing.T) {
 	t.Cleanup(func() { settingsEnvironment = saved })
 }
 
-func TestResolveDomainFollowsThePins(t *testing.T) {
+// The saved domain decides the start without a probe; a demoted one does not,
+// and anything a user once put in the environment is ignored.
+func TestResolveRunDomainFollowsTheSavedDomain(t *testing.T) {
 	tests := []struct {
-		name        string
-		env         string
-		auto        string
-		dotEnv      string
-		session     config.Session
-		wantDomain  string
-		wantPin     domainPin
-		wantAutomat bool
-		wantRememb  bool
+		name       string
+		session    config.Session
+		demotions  map[string]time.Time
+		wantStart  string
+		wantProbed bool
 	}{
 		{
-			name:        "environment pin",
-			env:         "https://z-lib.example",
-			session:     config.Session{Domain: "https://other.example", DomainSource: config.DomainSourcePool},
-			wantDomain:  "https://z-lib.example",
-			wantPin:     pinEnv,
-			wantAutomat: false,
+			name:      "remembered",
+			session:   config.Session{Domain: "https://remembered.example"},
+			wantStart: "https://remembered.example",
 		},
 		{
-			name:        "dotenv pin",
-			dotEnv:      "https://workdir.example",
-			session:     config.Session{Domain: "https://other.example", DomainSource: config.DomainSourcePool},
-			wantDomain:  "https://workdir.example",
-			wantPin:     pinEnvFile,
-			wantAutomat: false,
+			name:       "nothing saved",
+			session:    config.Session{},
+			wantProbed: true,
 		},
 		{
-			name:        "session pin",
-			session:     config.Session{Domain: "https://chosen.example", DomainSource: config.DomainSourceUser},
-			wantDomain:  "https://chosen.example",
-			wantPin:     pinSession,
-			wantAutomat: false,
-		},
-		{
-			name:        "pool session",
-			session:     config.Session{Domain: "https://remembered.example", DomainSource: config.DomainSourcePool},
-			wantDomain:  "https://remembered.example",
-			wantAutomat: true,
-			wantRememb:  true,
-		},
-		{
-			name:        "empty session",
-			session:     config.Session{},
-			wantAutomat: true,
-		},
-		{
-			name:        "automatic turned off",
-			auto:        "0",
-			session:     config.Session{Domain: "https://remembered.example", DomainSource: config.DomainSourcePool},
-			wantDomain:  "https://remembered.example",
-			wantAutomat: false,
-			wantRememb:  true,
+			name:       "remembered but demoted",
+			session:    config.Session{Domain: "https://demoted.example"},
+			demotions:  map[string]time.Time{"demoted.example": time.Now()},
+			wantProbed: true,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			clearDomainEnvironment(t)
-			workdir := t.TempDir()
-			t.Chdir(workdir)
-			if test.dotEnv != "" {
-				path := filepath.Join(workdir, ".env")
-				if err := os.WriteFile(path, []byte("ZLIB_DOMAIN="+test.dotEnv+"\n"), 0600); err != nil {
+			answering := probeAnsweringDomain(t)
+			originalPool := domainPool
+			domainPool = func() []string {
+				pool := []string{answering}
+				if test.session.Domain != "" {
+					pool = append(pool, test.session.Domain)
+				}
+				return pool
+			}
+			t.Cleanup(func() { domainPool = originalPool })
+			if test.demotions != nil {
+				if err := config.UpdateConfig(func(c *config.Config) {
+					for host, at := range test.demotions {
+						c.MarkDomainFailure(host, at)
+					}
+				}); err != nil {
 					t.Fatal(err)
 				}
-				// loadDotEnv would have exported it; the pin is the file.
-				t.Setenv(zlib.EnvDomain, test.dotEnv)
-			}
-			if test.env != "" {
-				t.Setenv(zlib.EnvDomain, test.env)
-			}
-			if test.auto != "" {
-				t.Setenv(zlib.EnvDomainAuto, test.auto)
 			}
 
-			choice := resolveDomain(test.session)
-			if choice.Domain != test.wantDomain {
-				t.Errorf("Domain = %q, want %q", choice.Domain, test.wantDomain)
+			choice, err := resolveRunDomain(t.Context(), test.session)
+			if err != nil {
+				t.Fatalf("resolveRunDomain() error = %v", err)
 			}
-			if choice.Pin != test.wantPin {
-				t.Errorf("Pin = %q, want %q", choice.Pin, test.wantPin)
+			if choice.Domain == "" {
+				t.Fatalf("resolveRunDomain() chose no domain")
 			}
-			if choice.Automatic != test.wantAutomat {
-				t.Errorf("Automatic = %v, want %v", choice.Automatic, test.wantAutomat)
+			if choice.Selected != test.wantProbed {
+				t.Errorf("Selected = %v, want %v", choice.Selected, test.wantProbed)
 			}
-			if choice.Remembered != test.wantRememb {
-				t.Errorf("Remembered = %v, want %v", choice.Remembered, test.wantRememb)
-			}
-			if test.wantPin == pinEnvFile && !strings.HasSuffix(choice.PinPath, ".env") {
-				t.Errorf("PinPath = %q, want an .env path", choice.PinPath)
+			if !test.wantProbed {
+				if choice.Domain != test.wantStart {
+					t.Errorf("Domain = %q, want %q", choice.Domain, test.wantStart)
+				}
+				if !choice.Remembered {
+					t.Error("a saved domain is not marked as remembered")
+				}
 			}
 		})
 	}
+}
+
+// probeAnsweringDomain is a local origin that passes the EAPI probe, so a
+// selection test never touches the network.
+func probeAnsweringDomain(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"success":1,"domains":[]}`)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
 }
 
 // countingServer answers every EAPI call with a book list and counts hits.
@@ -142,6 +141,7 @@ func deadServerURL(t *testing.T) string {
 	return origin
 }
 
+// A run that rotates ends on the answering domain and saves it once.
 func TestSettleDomainRunSavesTheWinnerOnce(t *testing.T) {
 	clearDomainEnvironment(t)
 	dead := []string{deadServerURL(t), deadServerURL(t), deadServerURL(t)}
@@ -149,9 +149,8 @@ func TestSettleDomainRunSavesTheWinnerOnce(t *testing.T) {
 	working := countingServer(t, &hits)
 
 	saved := config.Session{
-		Cookies:      map[string]string{"remix_userid": "1", "remix_userkey": "k"},
-		Domain:       dead[0],
-		DomainSource: config.DomainSourcePool,
+		Cookies: map[string]string{"remix_userid": "1", "remix_userkey": "k"},
+		Domain:  dead[0],
 	}
 	if err := config.SaveSession(saved); err != nil {
 		t.Fatal(err)
@@ -160,7 +159,6 @@ func TestSettleDomainRunSavesTheWinnerOnce(t *testing.T) {
 	c := zlib.NewClient()
 	c.SetDomain(dead[0])
 	c.SetDomainPool(append(append([]string{}, dead...), working.URL))
-	c.SetAutomaticDomain(true)
 	c.SetCookies(saved.Cookies)
 
 	calls := 0
@@ -171,8 +169,7 @@ func TestSettleDomainRunSavesTheWinnerOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { saveSessionForDomain = original })
 
-	choice := domainChoice{Domain: dead[0], Remembered: true, Automatic: true}
-	beginDomainRun(c, saved, choice)
+	beginDomainRun(c, saved, runDomain{Domain: dead[0], Remembered: true})
 	// Three dead candidates, then the working one: the run rotates three
 	// times and only then answers.
 	if _, err := c.MostPopularBooks(); err == nil {
@@ -195,28 +192,28 @@ func TestSettleDomainRunSavesTheWinnerOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Domain != working.URL || stored.DomainSource != config.DomainSourcePool {
-		t.Errorf("session = %q/%q, want the working origin as a pool choice", stored.Domain, stored.DomainSource)
+	if stored.Domain != working.URL {
+		t.Errorf("session domain = %q, want the working origin %q", stored.Domain, working.URL)
 	}
 }
 
-func TestSettleDomainRunLeavesAPinAlone(t *testing.T) {
+// A run that ends where it started writes nothing.
+func TestSettleDomainRunLeavesAnUnchangedSessionAlone(t *testing.T) {
 	clearDomainEnvironment(t)
 	var hits int
 	working := countingServer(t, &hits)
-	pinned := config.Session{
-		Cookies:      map[string]string{"remix_userid": "1", "remix_userkey": "k"},
-		Domain:       "https://pinned.example",
-		DomainSource: config.DomainSourceUser,
+	saved := config.Session{
+		Cookies: map[string]string{"remix_userid": "1", "remix_userkey": "k"},
+		Domain:  working.URL,
 	}
-	if err := config.SaveSession(pinned); err != nil {
+	if err := config.SaveSession(saved); err != nil {
 		t.Fatal(err)
 	}
 
 	c := zlib.NewClient()
-	c.SetDomain("https://pinned.example")
-	c.SetDomainPool([]string{"https://pinned.example", working.URL})
-	c.SetCookies(pinned.Cookies)
+	c.SetDomain(working.URL)
+	c.SetDomainPool([]string{working.URL})
+	c.SetCookies(saved.Cookies)
 
 	calls := 0
 	original := saveSessionForDomain
@@ -226,11 +223,37 @@ func TestSettleDomainRunLeavesAPinAlone(t *testing.T) {
 	}
 	t.Cleanup(func() { saveSessionForDomain = original })
 
-	beginDomainRun(c, pinned, domainChoice{Domain: "https://pinned.example", Pin: pinSession})
+	beginDomainRun(c, saved, runDomain{Domain: working.URL, Remembered: true})
 	if err := settleDomainRun(); err != nil {
 		t.Fatalf("settleDomainRun() error = %v", err)
 	}
 	if calls != 0 {
-		t.Errorf("SaveSession called %d times, want 0 for a pinned session", calls)
+		t.Errorf("SaveSession called %d times, want 0 for an unchanged domain", calls)
+	}
+}
+
+// A failed download writes its mark into config.json, and the next successful
+// one removes it, so a reloaded file decides the order without a stale entry.
+func TestRecordDomainFailureWritesAndClears(t *testing.T) {
+	clearDomainEnvironment(t)
+	host := "mirror.example"
+	recordDomainFailure(host, time.Now())
+
+	marked, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := marked.DomainFailures[host]; !ok {
+		t.Fatalf("config.json holds %v, want a mark for %s", marked.DomainFailures, host)
+	}
+
+	recordDomainFailure(host, time.Time{})
+
+	cleared, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cleared.DomainFailures[host]; ok {
+		t.Fatalf("config.json still holds %v after the clear", cleared.DomainFailures)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/heartleo/zlib/internal/config"
 	zlib "github.com/heartleo/zlib/internal/zlib"
 )
 
@@ -22,7 +23,7 @@ func doctorAvailable(domain string) zlib.DomainCheck {
 }
 
 func TestDoctorPageListsOnlyAvailableDomains(t *testing.T) {
-	m := newDoctorPageModel([]string{"one", "two", "three"}, "", domainChoice{Domain: "https://z-lib.gd"}, nil)
+	m := newDoctorPageModel([]string{"one", "two", "three"}, "", runDomain{Domain: "https://z-lib.gd"}, nil, nil)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = next.(doctorPageModel)
 	next, _ = m.Update(doctorResultMsg{sequence: m.sequence, checks: []zlib.DomainCheck{
@@ -70,7 +71,7 @@ func TestDoctorPageListsOnlyAvailableDomains(t *testing.T) {
 }
 
 func TestDoctorPageRetryRejectsOldResultsAndCancelsOnExit(t *testing.T) {
-	m := newDoctorPageModel([]string{"https://z-lib.gd"}, "", domainChoice{Domain: ""}, nil)
+	m := newDoctorPageModel([]string{"https://z-lib.gd"}, "", runDomain{Domain: ""}, nil, nil)
 	oldContext, oldSequence := m.ctx, m.sequence
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = next.(doctorPageModel)
@@ -96,7 +97,7 @@ func TestDoctorPageRetryRejectsOldResultsAndCancelsOnExit(t *testing.T) {
 }
 
 func TestDoctorPageInitiallyFocusesCurrentDomain(t *testing.T) {
-	m := newDoctorPageModel(nil, "", domainChoice{Domain: "https://z-lib.gl"}, nil)
+	m := newDoctorPageModel(nil, "", runDomain{Domain: "https://z-lib.gl"}, nil, nil)
 	defer m.stop()
 	next, _ := m.Update(doctorResultMsg{sequence: m.sequence, checks: []zlib.DomainCheck{
 		doctorAvailable("https://z-lib.gd"), doctorAvailable("https://z-lib.gl"),
@@ -113,7 +114,7 @@ func TestDoctorPageInitiallyFocusesCurrentDomain(t *testing.T) {
 }
 
 func TestDoctorPageScrollsLongDomainList(t *testing.T) {
-	m := newDoctorPageModel(nil, "", domainChoice{Domain: ""}, nil)
+	m := newDoctorPageModel(nil, "", runDomain{Domain: ""}, nil, nil)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 40, Height: 14})
 	m = next.(doctorPageModel)
 	checks := make([]zlib.DomainCheck, 12)
@@ -133,7 +134,7 @@ func TestDoctorPageScrollsLongDomainList(t *testing.T) {
 // under one loading animation; unavailable ones never appear.
 func TestDoctorPageShowsDomainsAsTheyAnswer(t *testing.T) {
 	candidates := []string{"https://z-lib.gd", "https://z-lib.sk", "https://z-lib.gl", "https://2.z-lib.gd"}
-	m := newDoctorPageModel(candidates, "", domainChoice{Domain: "https://z-lib.gl"}, nil)
+	m := newDoctorPageModel(candidates, "", runDomain{Domain: "https://z-lib.gl"}, nil, nil)
 	defer m.stop()
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = next.(doctorPageModel)
@@ -204,7 +205,7 @@ func TestDoctorPageListGrowsWhileChecksRun(t *testing.T) {
 		go func() { wg.Wait(); close(ch) }()
 		return ch
 	}
-	m := newDoctorPageModel(candidates, "", domainChoice{Domain: ""}, probe)
+	m := newDoctorPageModel(candidates, "", runDomain{Domain: ""}, nil, probe)
 	defer m.stop()
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = next.(doctorPageModel)
@@ -233,7 +234,10 @@ func TestDoctorPageListGrowsWhileChecksRun(t *testing.T) {
 }
 
 func TestShellDoctorOpensDedicatedPage(t *testing.T) {
-	t.Setenv(zlib.EnvDomain, "https://z-lib.gd/")
+	isolateShellSession(t)
+	if err := config.SaveSession(config.Session{Domain: "https://z-lib.gd/"}); err != nil {
+		t.Fatal(err)
+	}
 	m := newShellModel()
 	if cmd := m.dispatch("/doctor"); cmd == nil {
 		t.Fatal("doctor did not start a probe")

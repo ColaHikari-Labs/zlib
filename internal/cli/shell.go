@@ -703,7 +703,7 @@ func (m *shellModel) dispatch(value string) tea.Cmd {
 		return m.open("config", model)
 	case "doctor":
 		session, _ := config.LoadSession()
-		return m.open("doctor", newDoctorPageModel(zlib.KnownDomains(), os.Getenv(zlib.EnvProxy), resolveDomain(session), nil))
+		return m.open("doctor", newDoctorPageModel(zlib.KnownDomains(), os.Getenv(zlib.EnvProxy), startDomain(session), domainFailures(), nil))
 	case "kindle":
 		return m.openKindle(arg)
 	case "weread":
@@ -776,7 +776,7 @@ func (m *shellModel) startSelectedDownload(shortcut bool) tea.Cmd {
 
 // switchDomain opens the domain page for a page that hit a connection error.
 // When it closes, completed reruns resume so the user lands back where they
-// were, now talking to the chosen domain.
+// were, now that the pool has had another look at the candidates.
 func (m *shellModel) switchDomain(resume string) tea.Cmd { return m.openDomainPage(resume) }
 
 // openDomainPage opens the domain page and reruns resume when it closes.
@@ -1107,19 +1107,18 @@ func (m *shellModel) reopenLoginForm(message string) tea.Cmd {
 }
 
 func shellLogin(ctx context.Context, fields []formField) shellText {
-	domain, source, err := resolveLoginDomain(ctx, "")
+	domain, err := resolveLoginDomain(ctx)
 	if err != nil {
 		return shellText{err: err}
 	}
-	choice := loginDomainChoice(domain, source)
-	domain, err = resolveEAPIDomain(ctx, choice)
+	domain, err = resolveEAPIDomain(ctx, domain)
 	if err != nil {
 		return shellText{err: err}
 	}
 	c := zlib.NewClient()
 	c.SetDomain(domain)
 	// The TUI signs in on the same pool choice, so it rotates the same way.
-	enableDomainRotation(c, source)
+	c.SetDomainPool(domainPool())
 	if err = c.LoginEAPIContext(ctx, fields[0].value, fields[1].value); err != nil {
 		return shellText{err: err}
 	}
@@ -1127,7 +1126,7 @@ func shellLogin(ctx context.Context, fields []formField) shellText {
 	if err = ctx.Err(); err != nil {
 		return shellText{err: err}
 	}
-	_, err = saveAccount(config.Account{Email: fields[0].value, Cookies: c.Cookies(), Domain: c.Domain(), DomainSource: source, Mode: string(zlib.ClientModeEAPI)})
+	_, err = saveAccount(config.Account{Email: fields[0].value, Cookies: c.Cookies(), Domain: c.Domain(), Mode: string(zlib.ClientModeEAPI)})
 	if err == nil {
 		_ = rememberLoginEmail(fields[0].value)
 	}

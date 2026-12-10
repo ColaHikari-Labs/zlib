@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"charm.land/bubbles/v2/list"
 	"charm.land/bubbles/v2/spinner"
@@ -58,15 +59,17 @@ type doctorPageModel struct {
 	probe      doctorProbeFunc
 	candidates []string
 	proxy      string
-	choice     domainChoice
-	selection  doctorSelection
-	current    string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	sequence   uint64
-	loading    bool
-	width      int
-	height     int
+	choice     runDomain
+	// demotions are the saved download failures the reasons explain.
+	demotions map[string]time.Time
+	selection doctorSelection
+	current   string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	sequence  uint64
+	loading   bool
+	width     int
+	height    int
 
 	// Results arrive one at a time. found keeps the available ones in
 	// candidate order, checked counts every finished probe, and moved records
@@ -79,7 +82,7 @@ type doctorPageModel struct {
 	moved   bool
 }
 
-func newDoctorPageModel(candidates []string, proxy string, choice domainChoice, probe doctorProbeFunc) doctorPageModel {
+func newDoctorPageModel(candidates []string, proxy string, choice runDomain, demotions map[string]time.Time, probe doctorProbeFunc) doctorPageModel {
 	if probe == nil {
 		probe = streamDomainChecks
 	}
@@ -99,7 +102,7 @@ func newDoctorPageModel(candidates []string, proxy string, choice domainChoice, 
 	ctx, cancel := context.WithCancel(context.Background())
 	return doctorPageModel{
 		list: items, spinner: s, probe: probe, candidates: candidates, proxy: proxy,
-		choice: choice, selection: doctorSelectionFor(choice, nil), current: choice.Domain,
+		choice: choice, demotions: demotions, selection: doctorSelectionFor(choice, nil, demotions), current: choice.Domain,
 		ctx: ctx, cancel: cancel, sequence: 1, loading: true, width: 80, height: 24,
 	}
 }
@@ -158,7 +161,7 @@ func (m *doctorPageModel) showFound() tea.Cmd {
 	}
 	items := make([]list.Item, 0, len(indexes))
 	selected := 0
-	m.selection = doctorSelectionFor(m.choice, m.seen)
+	m.selection = doctorSelectionFor(m.choice, m.seen, m.demotions)
 	chosen := m.selectedDomain()
 	for _, i := range indexes {
 		check := m.found[i]
@@ -228,7 +231,7 @@ func (m doctorPageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		available := availableDomains(msg.checks)
 		m.seen = msg.checks
-		m.selection = doctorSelectionFor(m.choice, m.seen)
+		m.selection = doctorSelectionFor(m.choice, m.seen, m.demotions)
 		chosen := m.selectedDomain()
 		items := make([]list.Item, 0, len(available))
 		selected := 0
@@ -264,7 +267,7 @@ func (m doctorPageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loading = true
 			m.found, m.checked, m.moved = nil, 0, false
 			m.seen = nil
-			m.selection = doctorSelectionFor(m.choice, nil)
+			m.selection = doctorSelectionFor(m.choice, nil, m.demotions)
 			m.list.SetItems(nil)
 			return m, tea.Batch(m.spinner.Tick, m.check())
 		case "up", "down", "k", "j", "pgup", "pgdown", "home", "end":

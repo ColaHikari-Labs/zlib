@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
@@ -10,10 +11,6 @@ import (
 	zlib "github.com/heartleo/zlib/internal/zlib"
 	"github.com/spf13/cobra"
 )
-
-// domainPool is the candidate list `zlib domain` selects from. It is a variable
-// so a test can point it at a local server.
-var domainPool = zlib.KnownDomains
 
 var domainCmd = &cobra.Command{
 	Use:   "domain",
@@ -62,17 +59,15 @@ and the reason it won or lost.`,
 }
 
 // selectConfiguredDomain runs the selection the way a command would: the
-// remembered domain comes from the environment or the saved session, and the
-// pool is whatever the caller passes.
+// remembered domain comes from the saved session, and the pool is whatever the
+// caller passes.
 func selectConfiguredDomain(ctx context.Context, pool []string) (zlib.DomainSelection, error) {
 	session, _ := config.LoadSession()
-	choice := resolveDomain(session)
-	if choice.Pinned() && choice.Domain != "" {
-		// A pin decides the domain, so probing would only describe mirrors the
-		// request will never use.
-		return zlib.DomainSelection{Domain: choice.Domain, Remembered: true}, nil
-	}
-	return zlib.SelectDomain(ctx, zlib.DomainSelectOptions{Pool: pool, Remembered: choice.Domain})
+	return zlib.SelectDomain(ctx, zlib.DomainSelectOptions{
+		Pool:       pool,
+		Remembered: strings.TrimSpace(session.Domain),
+		Demotions:  domainFailures(),
+	})
 }
 
 // domainCheckReport is one check in the JSON report. DomainCheck's own ZLibEAPI

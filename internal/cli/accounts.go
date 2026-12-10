@@ -228,7 +228,6 @@ func init() {
 	accountsAddCmd.Flags().String("email", "", "Account email")
 	accountsAddCmd.Flags().String("password", "", "Account password")
 	accountsAddCmd.Flags().String("cookies", "", "Import a Netscape cookie file")
-	accountsAddCmd.Flags().String("domain", "", "Login domain (falls back to $ZLIB_DOMAIN)")
 	accountsAddCmd.Flags().String("label", "", "Name for the account in `zlib accounts list` (defaults to the email)")
 	accountsCmd.AddCommand(accountsListCmd, accountsAddCmd, accountsRemoveCmd, accountsUseCmd)
 }

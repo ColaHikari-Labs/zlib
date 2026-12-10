@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -27,9 +27,10 @@ var doctorCmd = &cobra.Command{
 		}
 		jsonOut, _ := cmd.Flags().GetBool("json")
 		session, _ := config.LoadSession()
-		choice := resolveDomain(session)
+		choice := startDomain(session)
+		demotions := domainFailures()
 		if !jsonOut && isInteractive() {
-			model := newDoctorPageModel(domainPool(), proxyURL, choice, nil)
+			model := newDoctorPageModel(domainPool(), proxyURL, choice, demotions, nil)
 			defer model.stop()
 			result, err := tea.NewProgram(model, tea.WithContext(cmd.Context())).Run()
 			if final, ok := result.(doctorPageModel); ok {
@@ -52,7 +53,7 @@ var doctorCmd = &cobra.Command{
 			return err
 		}
 
-		selection := doctorSelectionFor(choice, results)
+		selection := doctorSelectionFor(choice, results, demotions)
 		lipgloss.Fprintln(cmd.OutOrStdout(), lipgloss.NewStyle().Foreground(currentTheme.Title).Render(selection.Line))
 		lipgloss.Fprintln(cmd.OutOrStdout(), doctorTable(selection, results))
 		return nil
@@ -72,8 +73,8 @@ type doctorSelection struct {
 
 // doctorSelectionFor builds the selection line and the per-candidate reasons.
 // checks are doctor's own probe results, and the chosen domain is the one a run
-// would use: a pin or a remembered pool domain, or the first healthy answer.
-func doctorSelectionFor(choice domainChoice, checks []zlib.DomainCheck) doctorSelection {
+// would use: the remembered pool domain, or the first healthy answer.
+func doctorSelectionFor(choice runDomain, checks []zlib.DomainCheck, demotions map[string]time.Time) doctorSelection {
 	chosen := choice.Domain
 	if chosen == "" {
 		for _, check := range checks {
@@ -90,12 +91,9 @@ func doctorSelectionFor(choice domainChoice, checks []zlib.DomainCheck) doctorSe
 
 	line := "Selection: "
 	if chosen == "" {
-		line += "none · " + doctorModeText(choice, false)
+		line += "none · " + choice.modeText()
 	} else {
-		line += domainHostName(chosen) + " · " + doctorModeText(choice, choice.Domain != "")
-	}
-	if why := doctorPinText(choice); why != "" {
-		line += " · " + why
+		line += domainHostName(chosen) + " · " + choice.modeText()
 	}
 
 	for _, check := range checks {
@@ -103,7 +101,12 @@ func doctorSelectionFor(choice domainChoice, checks []zlib.DomainCheck) doctorSe
 			continue
 		}
 		reason := zlib.DomainReasonNotProbed
-		if check.Status != "" {
+		switch {
+		case zlib.DomainDemoted(demotions, check.Domain):
+			// A failed download is why the pool moved past it, and it is the
+			// reason a person can act on.
+			reason = zlib.DomainReasonDemoted
+		case check.Status != "":
 			reason = zlib.DomainReasonForCheck(check)
 		}
 		selection.Reasons[check.Domain] = reason
@@ -115,42 +118,6 @@ func doctorSelectionFor(choice domainChoice, checks []zlib.DomainCheck) doctorSe
 	}
 	selection.Line = line
 	return selection
-}
-
-// doctorModeText names how the domain was decided. remembered is true when the
-// choice came from what a previous run saved rather than from a probe.
-func doctorModeText(choice domainChoice, remembered bool) string {
-	switch {
-	case choice.Pinned():
-		return "pinned"
-	case !choice.Automatic:
-		return "fixed for this run (" + zlib.EnvDomainAuto + " is off)"
-	case remembered || choice.Remembered:
-		return "automatic (pool), remembered"
-	default:
-		return "automatic (pool), first healthy answer"
-	}
-}
-
-// doctorPinText names the kind of pin and, for an .env file, its path and line,
-// so the release action is one edit away.
-func doctorPinText(choice domainChoice) string {
-	switch choice.Pin {
-	case pinEnv:
-		return "pin: " + zlib.EnvDomain + " in the environment; unset it to let the pool choose"
-	case pinEnvFile:
-		if choice.PinPath == "" {
-			return "pin: " + zlib.EnvDomain + " in an .env file; choose Automatic in `zlib config` to release it"
-		}
-		line := ""
-		if number := dotEnvDomainLine(choice.PinPath); number > 0 {
-			line = fmt.Sprintf(":%d", number)
-		}
-		return "pin: " + zlib.EnvDomain + " in " + choice.PinPath + line + "; choose Automatic in `zlib config` to release it"
-	case pinSession:
-		return "pin: the saved login; choose Automatic in `zlib config` to release it"
-	}
-	return ""
 }
 
 // domainCheckAvailable mirrors doctor's own notion of an available domain.
@@ -203,7 +170,7 @@ func noDomainsError(results []zlib.DomainCheck) error {
 
 func doctorCurrentDomain() string {
 	session, _ := config.LoadSession()
-	current := resolveClientDomain(os.Getenv(zlib.EnvDomain), session.Domain)
+	current := strings.TrimRight(strings.TrimSpace(session.Domain), "/")
 	if normalized, err := zlib.ParseAllowedDomain(current); err == nil {
 		return normalized
 	}

@@ -20,7 +20,7 @@ import (
 // settingKeys lists the settings backed by .env files and the environment, in
 // the order store.values returns them. New keys go at the end: a few pages
 // still index values by position.
-var settingKeys = []string{zlib.EnvDomain, zlib.EnvProxy, downloadDirEnvVar, zlib.EnvRetries, searchExtensionsEnv, wereadProxyEnv, googleBooksKeyEnv, metaSourcesEnv, metaResultsEnv, nameLayoutEnv, wereadAPIKeyEnv}
+var settingKeys = []string{zlib.EnvProxy, downloadDirEnvVar, zlib.EnvRetries, searchExtensionsEnv, wereadProxyEnv, googleBooksKeyEnv, metaSourcesEnv, metaResultsEnv, nameLayoutEnv, wereadAPIKeyEnv}
 
 // metaSourcesByLanguage is what the sources row shows when no list is set: the
 // sources follow the book's language.
@@ -148,10 +148,6 @@ func (s settingsStore) values() ([]settingValue, error) {
 		}
 		if strings.TrimSpace(v.Value) == "" {
 			switch key {
-			case zlib.EnvDomain:
-				if session, e := config.LoadSession(); e == nil && session.Domain != "" {
-					v.Value, v.Source = session.Domain, "Saved session"
-				}
 			case zlib.EnvProxy, wereadProxyEnv:
 				v.Value, v.Source = "System proxy environment", "Default"
 			case downloadDirEnvVar:
@@ -218,8 +214,6 @@ func validateSetting(key, value string) (string, error) {
 		return "", nil
 	}
 	switch key {
-	case zlib.EnvDomain:
-		return zlib.ParseAllowedDomain(value)
 	case zlib.EnvProxy:
 		if _, err := validateDoctorProxy(value); err != nil {
 			return "", err

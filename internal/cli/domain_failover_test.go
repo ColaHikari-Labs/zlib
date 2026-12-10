@@ -43,9 +43,8 @@ func TestDomainFailover(t *testing.T) {
 	live := answeringOrigin(t, &liveHits)
 
 	if err := config.SaveSession(config.Session{
-		Cookies:      map[string]string{"remix_userid": "1", "remix_userkey": "k"},
-		Domain:       dead,
-		DomainSource: config.DomainSourcePool,
+		Cookies: map[string]string{"remix_userid": "1", "remix_userkey": "k"},
+		Domain:  dead,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +78,8 @@ func TestDomainFailover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Domain != live || stored.DomainSource != config.DomainSourcePool {
-		t.Errorf("saved domain = %q/%q, want the answering pool member", stored.Domain, stored.DomainSource)
+	if stored.Domain != live {
+		t.Errorf("saved domain = %q, want the answering pool member %q", stored.Domain, live)
 	}
 	if stored.Cookies["remix_userkey"] != "k" {
 		t.Error("the session lost the login while the domain changed")
@@ -96,9 +95,8 @@ func TestDomainFailoverLeavesAWorkingDomainAlone(t *testing.T) {
 	live := answeringOrigin(t, &liveHits)
 
 	if err := config.SaveSession(config.Session{
-		Cookies:      map[string]string{"remix_userid": "1", "remix_userkey": "k"},
-		Domain:       live,
-		DomainSource: config.DomainSourcePool,
+		Cookies: map[string]string{"remix_userid": "1", "remix_userkey": "k"},
+		Domain:  live,
 	}); err != nil {
 		t.Fatal(err)
 	}

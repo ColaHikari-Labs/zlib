@@ -69,7 +69,6 @@ func automaticClient(t *testing.T, current string, pool []string) *Client {
 	c := NewClient()
 	c.SetDomain(current)
 	c.SetDomainPool(pool)
-	c.SetAutomaticDomain(true)
 	return c
 }
 

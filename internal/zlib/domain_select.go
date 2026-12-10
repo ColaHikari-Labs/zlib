@@ -34,7 +34,14 @@ const (
 	DomainReasonNotZLibEAPI DomainReason = "not the Z-Library EAPI"
 	// DomainReasonNotProbed marks a candidate whose probe was cancelled.
 	DomainReasonNotProbed DomainReason = "not probed"
+	// DomainReasonDemoted marks a candidate whose last download failed. It is
+	// still a candidate: the mark orders the pool, it does not remove anyone.
+	DomainReasonDemoted DomainReason = "demoted after a failed download"
 )
+
+// domainDemotionTTL is how long a failed download keeps a mirror demoted. It is
+// the same span internal/config stores a mark for.
+const domainDemotionTTL = 24 * time.Hour
 
 // DomainCandidate is one pool member and the reason it was or was not chosen.
 type DomainCandidate struct {
@@ -70,6 +77,9 @@ type DomainSelectOptions struct {
 	Budget time.Duration
 	// Grace is how long a later answer waits for an earlier candidate.
 	Grace time.Duration
+	// Demotions marks mirrors whose last download failed, by host. A marked
+	// remembered domain is not trusted without a probe.
+	Demotions map[string]time.Time
 }
 
 // SelectDomain chooses the domain a run should start on. A remembered pool
@@ -87,10 +97,13 @@ func SelectDomain(ctx context.Context, opts DomainSelectOptions) (DomainSelectio
 		return selection, &DomainPoolExhaustedError{}
 	}
 
-	if remembered := normalizeDomain(opts.Remembered); slices.Contains(pool, remembered) {
+	// A remembered domain wins without a probe only while no failed download
+	// speaks against it: the one thing a remember can be wrong about is a
+	// mirror that stopped working since it was saved.
+	if remembered := normalizeDomain(opts.Remembered); slices.Contains(pool, remembered) && !domainDemoted(opts.Demotions, remembered) {
 		selection.Domain = remembered
 		selection.Remembered = true
-		selection.Candidates = candidatesFor(pool, nil, slices.Index(pool, remembered), false)
+		selection.Candidates = candidatesFor(pool, nil, slices.Index(pool, remembered), false, opts.Demotions)
 		return selection, nil
 	}
 
@@ -156,7 +169,7 @@ func SelectDomain(ctx context.Context, opts DomainSelectOptions) (DomainSelectio
 			if timer != nil {
 				timer.Stop()
 			}
-			return domainSelectionResult(selection, pool, checks, -1, ctx.Err())
+			return domainSelectionResult(selection, pool, checks, opts.Demotions, -1, ctx.Err())
 		case <-timerC:
 		}
 		if timer != nil {
@@ -167,9 +180,9 @@ func SelectDomain(ctx context.Context, opts DomainSelectOptions) (DomainSelectio
 	cancel()
 
 	if healthy < 0 {
-		return domainSelectionResult(selection, pool, checks, -1, nil)
+		return domainSelectionResult(selection, pool, checks, opts.Demotions, -1, nil)
 	}
-	return domainSelectionResult(selection, pool, checks, healthy, nil)
+	return domainSelectionResult(selection, pool, checks, opts.Demotions, healthy, nil)
 }
 
 type domainProbeEvent struct {
@@ -202,14 +215,14 @@ func decideDomain(pool []string, checks map[int]DomainCheck, healthy int, graceU
 
 // domainSelectionResult fills in the chosen domain and the per-candidate
 // reasons. chosen is a pool index, or negative when nothing was usable.
-func domainSelectionResult(selection DomainSelection, pool []string, checks map[int]DomainCheck, chosen int, cause error) (DomainSelection, error) {
+func domainSelectionResult(selection DomainSelection, pool []string, checks map[int]DomainCheck, demotions map[string]time.Time, chosen int, cause error) (DomainSelection, error) {
 	for index := range pool {
 		check, probed := checks[index]
 		if probed {
 			selection.Checks[index] = check
 		}
 	}
-	selection.Candidates = candidatesFor(pool, checks, chosen, true)
+	selection.Candidates = candidatesFor(pool, checks, chosen, true, demotions)
 
 	if chosen >= 0 {
 		selection.Domain = pool[chosen]
@@ -224,11 +237,15 @@ func domainSelectionResult(selection DomainSelection, pool []string, checks map[
 
 // candidatesFor builds the per-candidate reasons. A negative chosen means no
 // candidate was selected.
-func candidatesFor(pool []string, checks map[int]DomainCheck, chosen int, probed bool) []DomainCandidate {
+func candidatesFor(pool []string, checks map[int]DomainCheck, chosen int, probed bool, demotions map[string]time.Time) []DomainCandidate {
 	candidates := make([]DomainCandidate, 0, len(pool))
 	for index, domain := range pool {
 		reason := DomainReasonNotProbed
-		if index == chosen {
+		if domainDemoted(demotions, domain) {
+			// A failed download is why the pool moved past it, whatever the
+			// probe says: that is the reason a person can act on.
+			reason = DomainReasonDemoted
+		} else if index == chosen {
 			reason = DomainReasonSelected
 			if !probed {
 				reason = DomainReasonRemembered
@@ -280,26 +297,37 @@ func probeDomainCandidates(ctx context.Context, domains []string, each func(inde
 	ProbeDomainsEach(ctx, domains, DomainProbeOptions{Path: eapiDomainsInfoPath}, each)
 }
 
-// rankDomainCandidates orders the pool for one run's attempts: the current
-// domain first, then candidates that answered as the EAPI in pool order, then
-// candidates not yet probed in pool order, and candidates that already failed
-// in this run last. Every returned origin is a member of pool.
-func rankDomainCandidates(pool []string, current string, checks map[string]DomainCheck, failed map[string]bool) []string {
+// rankDomainCandidates orders the pool for one run's attempts. A mirror whose
+// last download failed ranks below every unmarked candidate of the same kind,
+// and a candidate that failed in this run ranks last of all. Only the first
+// domainRotateDomains entries are ever tried. Every returned origin is a member
+// of pool.
+func rankDomainCandidates(pool []string, current string, checks map[string]DomainCheck, failed map[string]bool, demotions map[string]time.Time) []string {
 	normalized := normalizeDomainPool(pool)
 	current = normalizeDomain(current)
 
 	rank := func(domain string) int {
 		switch {
 		case failed[domain]:
+			return 8
+		case domain == current && domainDemoted(demotions, domain):
 			return 3
 		case domain == current:
 			return 0
+		case domainDemoted(demotions, domain):
+			if check, ok := checks[domain]; ok {
+				if domainCheckUsable(check) {
+					return 4
+				}
+				return 7
+			}
+			return 5
 		}
 		if check, ok := checks[domain]; ok {
 			if domainCheckUsable(check) {
 				return 1
 			}
-			return 3
+			return 6
 		}
 		return 2
 	}
@@ -342,6 +370,25 @@ func poolMemberHosts(pool []string) []string {
 		hosts = append(hosts, strings.TrimPrefix(domain, "https://"))
 	}
 	return hosts
+}
+
+// DomainDemoted reports whether a failed download still marks this origin, for
+// the reports that explain a candidate. A mark older than domainDemotionTTL
+// has expired and orders nothing.
+func DomainDemoted(marks map[string]time.Time, origin string) bool {
+	return domainDemoted(marks, origin)
+}
+
+// domainDemoted reports whether a failed download still marks this origin.
+func domainDemoted(marks map[string]time.Time, origin string) bool {
+	if len(marks) == 0 {
+		return false
+	}
+	at, ok := marks[domainHost(origin)]
+	if !ok {
+		return false
+	}
+	return time.Since(at) <= domainDemotionTTL
 }
 
 // domainHost is origin at the level a person reads it: no scheme, no slash.

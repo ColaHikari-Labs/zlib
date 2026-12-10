@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -71,12 +72,75 @@ func (c *Client) SetDomainPool(pool []string) {
 	c.domainPool = normalizeDomainPool(pool)
 }
 
-// SetAutomaticDomain turns rotation on or off. Off is today's behaviour: the
-// client keeps the domain it was given and never tries another.
-func (c *Client) SetAutomaticDomain(enabled bool) {
+// DomainFailureHook persists a mirror demotion: at zero means the mark was
+// cleared. The CLI writes it to config.json so the next run orders the pool
+// the same way.
+type DomainFailureHook func(host string, at time.Time)
+
+// SetDomainFailureHook installs the persistence hook. Without one the marks
+// live only as long as the client.
+func (c *Client) SetDomainFailureHook(hook DomainFailureHook) {
 	c.domainsMu.Lock()
 	defer c.domainsMu.Unlock()
-	c.autoDomain = enabled
+	c.domainFailureHook = hook
+}
+
+// SetDomainDemotions replaces the demotion snapshot the pool ranking reads.
+// Only a mark younger than domainDemotionTTL orders anything.
+func (c *Client) SetDomainDemotions(marks map[string]time.Time) {
+	c.domainsMu.Lock()
+	defer c.domainsMu.Unlock()
+	c.domainDemotions = make(map[string]time.Time, len(marks))
+	for host, at := range marks {
+		c.domainDemotions[host] = at
+	}
+}
+
+// DomainDemotions copies the current snapshot, so a caller can persist it
+// without holding the lock.
+func (c *Client) DomainDemotions() map[string]time.Time {
+	c.domainsMu.Lock()
+	defer c.domainsMu.Unlock()
+	marks := make(map[string]time.Time, len(c.domainDemotions))
+	for host, at := range c.domainDemotions {
+		marks[host] = at
+	}
+	return marks
+}
+
+// DemoteDomain records that a download through host failed now, and hands the
+// mark to the hook. It only orders the pool: the host stays a candidate.
+func (c *Client) DemoteDomain(host string) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return
+	}
+	at := time.Now()
+	c.domainsMu.Lock()
+	if c.domainDemotions == nil {
+		c.domainDemotions = make(map[string]time.Time)
+	}
+	c.domainDemotions[host] = at
+	hook := c.domainFailureHook
+	c.domainsMu.Unlock()
+	if hook != nil {
+		hook(host, at)
+	}
+}
+
+// ClearDomainDemotion forgets a host's mark after a successful download.
+func (c *Client) ClearDomainDemotion(host string) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return
+	}
+	c.domainsMu.Lock()
+	delete(c.domainDemotions, host)
+	hook := c.domainFailureHook
+	c.domainsMu.Unlock()
+	if hook != nil {
+		hook(host, time.Time{})
+	}
 }
 
 // SetDomainChecks records the last probe's results, so rotation prefers the
@@ -107,18 +171,18 @@ func (c *Client) rotationCandidates() []string {
 			failed[domain] = true
 		}
 	}
-	automatic := c.autoDomain
+	demotions := make(map[string]time.Time, len(c.domainDemotions))
+	for host, at := range c.domainDemotions {
+		demotions[host] = at
+	}
 	c.domainsMu.Unlock()
 
-	ranked := rankDomainCandidates(pool, current, checks, failed)
-	if !automatic {
-		return []string{current}
-	}
+	ranked := rankDomainCandidates(pool, current, checks, failed, demotions)
 	if current == "" || slices.Contains(ranked, current) || failed[current] {
 		return ranked
 	}
-	// A configured domain outside the pool still gets its attempt: the user
-	// asked for it. Rotation continues in the pool.
+	// A configured domain outside the pool still gets its attempt: it is what
+	// the caller asked for. Rotation continues in the pool.
 	return append([]string{current}, ranked...)
 }
 

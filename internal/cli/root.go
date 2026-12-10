@@ -36,17 +36,6 @@ var versionCmd = &cobra.Command{
 	},
 }
 
-// resolveClientDomain answers the one question a caller outside the run
-// machinery asks: which domain would a request use. It follows the same
-// precedence as a run (environment, working-directory .env, saved session) and
-// never probes.
-func resolveClientDomain(envDomain, sessionDomain string) string {
-	if domain := strings.TrimSpace(envDomain); domain != "" {
-		return domain
-	}
-	return strings.TrimSpace(sessionDomain)
-}
-
 // loadClient builds the authenticated client for a command. It is a variable
 // only so the demo recorder (demo_test.go) can serve fixture data instead.
 var loadClient = loadSessionClient
@@ -61,21 +50,14 @@ func loadSessionClient() (*zlib.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A pin comes from the user, so it is checked; a pool domain was already
-	// validated when it entered the pool.
-	if choice.Pinned() {
-		allowedDomain, err := parseAllowedDomain(choice.Domain)
-		if err != nil {
-			return nil, fmt.Errorf("invalid domain: %w", err)
-		}
-		choice.Domain = allowedDomain
-	}
 	// SetDomain before SetCookies: SetCookies seats the jar against the domain.
 	c.SetDomain(choice.Domain)
-	// A pinned domain does not rotate; a pool one may, unless the user turned
-	// automatic selection off.
+	// The pool is the only source of the next attempt, and rotation is always
+	// on: a mirror that fails mid-run must not fail the request.
 	c.SetDomainPool(domainPool())
-	c.SetAutomaticDomain(choice.Automatic)
+	c.SetDomainChecks(choice.Checks)
+	c.SetDomainDemotions(domainFailures())
+	c.SetDomainFailureHook(recordDomainFailure)
 	c.SetCookies(session.Cookies)
 	beginDomainRun(c, session, choice)
 	if dir, err := os.UserCacheDir(); err == nil {
@@ -143,9 +125,6 @@ func formatCLIError(err error) string {
 		// Only a selection or a probe reaches this: every candidate was tried.
 		return prefix + " no domain in the pool answered:\n" + safeText(err.Error())
 	case errors.Is(err, zlib.ErrBotProtection):
-		if pin, ok := activePin(); ok {
-			return prefix + " " + safeText(err.Error()) + ". " + pin.describePin() + "."
-		}
 		return prefix + " " + safeText(err.Error()) + ". This mirror is behind DiamWall; run `zlib doctor` to see the selection."
 	}
 	if msg, ok := classifyNetworkError(err); ok {
@@ -162,11 +141,6 @@ func networkFailure(err error, problem string) string {
 	host := failedHost(err)
 	if host == "" {
 		return problem + ". Please check your connection and try again."
-	}
-	// A pinned domain is the user's own choice: name the pin and the one action
-	// that releases it instead of suggesting a mirror they did not pick.
-	if pin, ok := activePin(); ok && (host == domainHostName(pin.Domain) || strings.HasSuffix(pin.Domain, "://"+host)) {
-		return fmt.Sprintf("%s (%s). %s.", problem, host, pin.describePin())
 	}
 	if _, allowErr := zlib.ParseAllowedDomain("https://" + host); allowErr == nil {
 		return fmt.Sprintf("%s (%s). Check your connection, or run `zlib doctor` to see the selection.", problem, host)

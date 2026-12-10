@@ -6,7 +6,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/heartleo/zlib/internal/config"
 	"github.com/heartleo/zlib/internal/weread"
-	"github.com/heartleo/zlib/internal/zlib"
 )
 
 // Logging out elsewhere removes the Log out row. The nickname refresh that
@@ -47,7 +46,7 @@ func TestReloadsDoNotMoveTheCursorOfOtherPages(t *testing.T) {
 	}
 	m.width, m.height = 80, 24
 
-	m = cursorTo(t, m, zlib.EnvProxy)
+	m = cursorTo(t, m, downloadDirEnvVar)
 	row := m.cursor
 	if row == 0 {
 		t.Fatal("the test needs a row other than the first")
@@ -56,7 +55,7 @@ func TestReloadsDoNotMoveTheCursorOfOtherPages(t *testing.T) {
 	if m.page != "edit" {
 		t.Fatalf("Enter opened %q", m.page)
 	}
-	m.input.SetValue("http://proxy.example:7890")
+	m.input.SetValue(t.TempDir())
 	m, _ = settingsStep(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.page != "home" || m.cursor != row {
 		t.Fatalf("after saving: page %q, cursor %d, want home row %d", m.page, m.cursor, row)
