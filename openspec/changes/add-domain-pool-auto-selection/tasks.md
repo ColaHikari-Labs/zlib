@@ -28,7 +28,7 @@
 
 ## 5. Documentation
 
-- [x] 5.1 Rewrite the "Domains and proxies" section of `docs/configuration.md` to describe automatic selection, the remembered domain, what pins a domain, and `ZLIB_DOMAIN_AUTO`; `docs/configuration.md:168-200`. Verify: `node scripts/check-docs.mjs` passes and the section names every pin source.
+- [x] 5.1 Rewrite the "Domains and proxies" section of `docs/configuration.md` to describe domains coming from the pool with no manual setting, the remembered domain, and reading the selection in `zlib doctor`; `docs/configuration.md:168-200`. Verify: `node scripts/check-docs.mjs` passes and the section names the pool, the remembered domain and `zlib doctor`.
 - [x] 5.2 Rewrite "No available domains" and "Commands fail after login succeeds" in `docs/troubleshooting.md` around automatic behaviour, how to read `zlib doctor`'s selection line, and how to pin or unpin; `docs/troubleshooting.md:5-27,53-67`. Verify: `node scripts/check-docs.mjs` passes and no section still instructs `zlib login --domain URL` as the only fix.
 
 ## 6. Full checks

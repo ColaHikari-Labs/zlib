@@ -37,7 +37,7 @@ The system SHALL choose the domain from the pool on every run, SHALL treat the d
 - **THEN** the session loads, its `Domain` is used as the starting hint, and no command reads the field
 
 ### Requirement: Automatic selection is cheap and bounded
-The system SHALL try the remembered domain first, without probing, when it is a pool member that is not demoted, and SHALL probe the pool concurrently only on a miss, within one probe timeout.
+The system SHALL try the remembered domain first, without probing, when it is a pool member that is not demoted, and SHALL probe the pool concurrently only on a miss, within one probe timeout. It SHALL take a demoted candidate only when no unmarked candidate answered.
 
 #### Scenario: A remembered domain is used without probing
 - **WHEN** the session remembers a pool-selected domain that is not demoted
@@ -125,7 +125,7 @@ The system SHALL remember the domain a run actually used in the saved session, w
 - **THEN** it loads, the recorded domain is the starting hint, and the file is rewritten without the field on the next save
 
 ### Requirement: A mirror that failed a download is demoted
-The system SHALL record a per-host mark after a download it saves to a file fails once the mirror has returned the file URL, SHALL keep the mark in `config.json` under `domain_failures` with at most `domainDemotionLimit` (32) hosts and no effect after `domainDemotionTTL` (24 hours), SHALL clear the mark when a download it saves to a file from that host succeeds, and SHALL only order a marked host after unmarked candidates without removing it from the pool.
+The system SHALL record a per-host mark after a download it saves to a file fails once the mirror has returned the file URL, SHALL keep the mark in `config.json` under `domain_failures` with at most `domainDemotionLimit` (32) hosts and no effect after `domainDemotionTTL` (24 hours), SHALL clear the mark when a download it saves to a file from that host succeeds, and SHALL only order a marked host after unmarked candidates, without removing it from the pool or making it ineligible.
 
 #### Scenario: A failed download demotes the mirror
 - **WHEN** a download fails after the mirror returned the file URL while another usable candidate is unmarked
