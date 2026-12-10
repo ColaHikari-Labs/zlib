@@ -60,9 +60,9 @@ func (c *Client) resolveEAPIFileURL(ctx context.Context, rawURL string) (string,
 	}
 	// url.Parse returns a nil *URL on failure, and SetDomain assigns c.domain
 	// before validating it, so this error must not be discarded.
-	base, err := url.Parse(c.domain)
+	base, err := url.Parse(c.Domain())
 	if err != nil {
-		return "", fmt.Errorf("zlibrary: invalid client domain %q: %w", c.domain, err)
+		return "", fmt.Errorf("zlibrary: invalid client domain %q: %w", c.Domain(), err)
 	}
 	if target.Scheme != base.Scheme || !strings.EqualFold(target.Host, base.Host) ||
 		!strings.HasPrefix(target.Path, "/eapi/book/") || !strings.HasSuffix(target.Path, "/file") {
@@ -105,5 +105,5 @@ func (c *Client) resolveEAPIFileURL(ctx context.Context, rawURL string) (string,
 	if resolved == "" {
 		return "", fmt.Errorf("%w: EAPI returned no file link", ErrDownloadFailed)
 	}
-	return absolutizeURL(c.domain, resolved), nil
+	return absolutizeURL(c.Domain(), resolved), nil
 }

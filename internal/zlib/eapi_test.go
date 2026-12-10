@@ -163,6 +163,39 @@ func TestEAPIReportsStatusWhenBodyIsNotAnEnvelope(t *testing.T) {
 	}
 }
 
+// DiamWall answers a blocked EAPI request with 513 or 517, JSON or not. That is
+// anti-bot protection, so it must be a BotProtectionError carrying the status,
+// not an anonymous HTTP failure: only that lets a caller tell a blocked mirror
+// from a broken one.
+func TestEAPIReportsDiamWallStatusesAsBotProtection(t *testing.T) {
+	for _, status := range []int{513, 517} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				fmt.Fprint(w, `{"success":0,"error":"blocked"}`)
+			}))
+			defer server.Close()
+
+			c := NewClient(WithDomain(server.URL))
+			c.SetMode(ClientModeEAPI)
+			c.SetCookies(map[string]string{"remix_userid": "1", "remix_userkey": "k"})
+
+			_, err := c.searchEAPI("go", 1, 10, nil)
+			var blocked *BotProtectionError
+			if !errors.As(err, &blocked) {
+				t.Fatalf("searchEAPI() error = %v, want a BotProtectionError", err)
+			}
+			if blocked.StatusCode != status {
+				t.Errorf("StatusCode = %d, want %d", blocked.StatusCode, status)
+			}
+			if !errors.Is(err, ErrBotProtection) {
+				t.Errorf("error = %v, want it to unwrap to ErrBotProtection", err)
+			}
+		})
+	}
+}
+
 // A zero Page freezes the interactive pager, so fall back to the page asked for.
 func TestSearchEAPIFallsBackToRequestedPage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

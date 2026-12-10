@@ -25,7 +25,7 @@ import (
 // FetchCover fetches an untrusted image without account cookies or EAPI headers.
 // It shares only the configured transport (including the user's proxy).
 func (c *Client) FetchCover(ctx context.Context, raw string) (image.Image, error) {
-	base, err := url.Parse(c.domain)
+	base, err := url.Parse(c.Domain())
 	if err != nil {
 		return nil, fmt.Errorf("invalid cover origin")
 	}

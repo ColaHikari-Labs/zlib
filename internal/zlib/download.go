@@ -341,7 +341,7 @@ func (c *Client) newDownloadRequest(ctx context.Context, rawURL string) (*http.R
 	req.Header.Set("User-Agent", defaultUserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	req.Header.Set("Referer", c.domain+"/")
+	req.Header.Set("Referer", c.Domain()+"/")
 	if c.sendsCredentials(req.URL) {
 		for k, v := range c.cookieSnapshot() {
 			req.AddCookie(&http.Cookie{Name: k, Value: v})
@@ -360,7 +360,7 @@ func (c *Client) sendsCredentials(u *url.URL) bool {
 	if u == nil {
 		return false
 	}
-	base, err := url.Parse(c.domain)
+	base, err := url.Parse(c.Domain())
 	if err != nil {
 		return false
 	}

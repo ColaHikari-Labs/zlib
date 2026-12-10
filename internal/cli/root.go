@@ -223,6 +223,7 @@ func init() {
 	rootCmd.AddCommand(accountsCmd)
 	rootCmd.AddCommand(profileCmd)
 	rootCmd.AddCommand(doctorCmd)
+	rootCmd.AddCommand(domainCmd)
 	rootCmd.AddCommand(kindleCmd)
 	rootCmd.AddCommand(themeCmd)
 	rootCmd.AddCommand(tuiCmd)

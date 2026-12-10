@@ -182,8 +182,28 @@ func (c *Client) eapiGet(path string, values url.Values) ([]byte, error) {
 	return c.eapiRequest(context.Background(), http.MethodGet, path, values)
 }
 
+// eapiRequest runs one EAPI call with rotation: the initial attempt on the
+// client's domain, then at most domainRotateDomains attempts in total, bounded
+// by domainRotateBudget from the first retry. Only failures another domain
+// could fix move it along; rotation happens before the caller sees any byte, so
+// a caller can never receive half an answer from one origin and the rest from
+// another.
 func (c *Client) eapiRequest(ctx context.Context, method, path string, values url.Values) ([]byte, error) {
-	endpoint := c.domain + path
+	candidates := c.rotationCandidates()
+	body, err := c.rotate(ctx, candidates, func(attemptCtx context.Context, domain string) eapiOutcome {
+		return c.eapiAttempt(attemptCtx, domain, method, path, values)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// eapiAttempt performs one request against one domain and classifies its
+// outcome. It returns no error: the caller decides whether to rotate, and the
+// outcome carries what that decision needs.
+func (c *Client) eapiAttempt(ctx context.Context, domain, method, path string, values url.Values) eapiOutcome {
+	endpoint := domain + path
 	var requestBody io.Reader
 	if method == http.MethodGet {
 		if len(values) > 0 {
@@ -194,7 +214,7 @@ func (c *Client) eapiRequest(ctx context.Context, method, path string, values ur
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, requestBody)
 	if err != nil {
-		return nil, err
+		return eapiOutcome{Err: err}
 	}
 	if method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -217,23 +237,26 @@ func (c *Client) eapiRequest(ctx context.Context, method, path string, values ur
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return eapiOutcome{Err: err}
 	}
 	defer resp.Body.Close()
 	// The body is held whole, so a mirror that never stops sending must not be
 	// able to fill memory. Read one byte past the limit to tell the two apart.
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxEAPIResponse+1))
 	if err != nil {
-		return nil, err
+		return eapiOutcome{Status: resp.StatusCode, Header: resp.Header, Err: err}
 	}
+	outcome := eapiOutcome{Status: resp.StatusCode, Header: resp.Header, Body: responseBody}
 	if len(responseBody) > maxEAPIResponse {
-		return nil, fmt.Errorf("EAPI response too large (over %d MiB) from %s", maxEAPIResponse>>20, resp.Request.URL.Host)
+		outcome.Err = fmt.Errorf("EAPI response too large (over %d MiB) from %s", maxEAPIResponse>>20, resp.Request.URL.Host)
+		return outcome
 	}
 
 	// A browser challenge served in place of JSON is anti-bot protection, not a
 	// malformed API answer.
 	if isHTMLBody(resp.Header.Get("Content-Type")) && isChallengePage(string(responseBody)) {
-		return nil, &BotProtectionError{StatusCode: resp.StatusCode, URL: resp.Request.URL.String()}
+		outcome.Err = &BotProtectionError{StatusCode: resp.StatusCode, URL: resp.Request.URL.String()}
+		return outcome
 	}
 
 	// EAPI answers with application/json, so isBotProtectionResponse skips the
@@ -241,7 +264,8 @@ func (c *Client) eapiRequest(ctx context.Context, method, path string, values ur
 	// keeps a search for a book whose title or query text mentions the vendor
 	// from being misreported as a block.
 	if isBotProtectionResponse(resp.StatusCode, resp.Header, responseBody) {
-		return nil, &BotProtectionError{StatusCode: resp.StatusCode, URL: resp.Request.URL.String()}
+		outcome.Err = &BotProtectionError{StatusCode: resp.StatusCode, URL: resp.Request.URL.String()}
+		return outcome
 	}
 
 	// A non-2xx EAPI response still carries {"success":0,"error":"..."}. Hand
@@ -249,7 +273,8 @@ func (c *Client) eapiRequest(ctx context.Context, method, path string, values ur
 	// "not authorized") survives instead of being flattened into an opaque
 	// status error.
 	if err := validateStatus(resp); err != nil && !isEAPIEnvelope(responseBody) {
-		return nil, err
+		outcome.Err = err
+		return outcome
 	}
 	// A revoked or expired remix_userkey is answered with HTTP 400 and
 	// {"success":0,"error":"Invalid credentials"} (or "Please login") on every
@@ -257,15 +282,17 @@ func (c *Client) eapiRequest(ctx context.Context, method, path string, values ur
 	// apart from other failures. Login is exempt: there the same envelope
 	// describes the credentials being submitted, not a saved session.
 	if path != eapiLoginPath && cookies["remix_userkey"] != "" && isEAPISessionRejection(responseBody) {
-		return nil, ErrSessionExpired
+		outcome.Err = ErrSessionExpired
+		return outcome
 	}
 	// An exhausted daily quota is the one rejection the download pool can fix
 	// by trying another account, so it gets its own sentinel. The message is
 	// kept: search and profile show it verbatim.
 	if message, ok := eapiDailyLimit(responseBody); ok {
-		return nil, dailyLimitError{message: message}
+		outcome.Err = dailyLimitError{message: message}
+		return outcome
 	}
-	return responseBody, nil
+	return outcome
 }
 
 // dailyLimitError unwraps to ErrDailyLimit and keeps the server's wording.
@@ -341,7 +368,7 @@ func (c *Client) mapEAPIBook(item eapiBook) Book {
 		ISBN:        isbn,
 		ISBN10:      normalizeISBN(eapiString(item.ISBN10)),
 		ISBN13:      normalizeISBN(eapiString(item.ISBN13)),
-		URL:         absolutizeURL(c.domain, item.Href),
+		URL:         absolutizeURL(c.Domain(), item.Href),
 		Cover:       item.Cover,
 		Name:        item.Title,
 		Publisher:   item.Publisher,
@@ -401,9 +428,9 @@ func (c *Client) mapEAPIBook(item eapiBook) Book {
 		book.Pages = ""
 	}
 	if id != "" && item.Hash != "" {
-		book.DownloadURL = c.domain + "/eapi/book/" + url.PathEscape(id) + "/" + url.PathEscape(item.Hash) + "/file"
+		book.DownloadURL = c.Domain() + "/eapi/book/" + url.PathEscape(id) + "/" + url.PathEscape(item.Hash) + "/file"
 	} else {
-		book.DownloadURL = absolutizeURL(c.domain, item.DownloadPath)
+		book.DownloadURL = absolutizeURL(c.Domain(), item.DownloadPath)
 	}
 	if item.Author != "" {
 		book.Authors = []string{item.Author}

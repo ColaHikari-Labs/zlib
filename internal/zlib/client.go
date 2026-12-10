@@ -22,7 +22,24 @@ const (
 
 type Client struct {
 	httpClient *http.Client
-	domain     string
+	// domainMu guards domain, which rotation moves under concurrent requests.
+	domainMu sync.RWMutex
+	domain   string
+	// domainsMu guards the rotation state below.
+	domainsMu sync.Mutex
+	// domainPool is the ordered candidate list rotation may use.
+	domainPool []string
+	// domainChecks holds the last probe's results, if a caller supplied them.
+	domainChecks map[string]DomainCheck
+	// domainFailed records pool members that failed in this run.
+	domainFailed map[string]bool
+	// autoDomain enables rotation. It is off until the caller asks for it, so
+	// a library user or a test that names one domain keeps that domain.
+	autoDomain bool
+	// rotateAttemptTimeout and rotateBudget default to the constants in
+	// domain_rotate.go; only tests lower them.
+	rotateAttemptTimeout time.Duration
+	rotateBudget         time.Duration
 	// coverCacheDir holds validated cover bytes; empty disables the disk cache.
 	coverCacheDir string
 	// coverRT is the transport covers use, built on first use from httpClient's.
@@ -54,9 +71,11 @@ func NewClient(opts ...ClientOption) *Client {
 			Timeout:       defaultTimeout,
 			CheckRedirect: checkRedirect,
 		},
-		domain:  domain,
-		cookies: make(map[string]string),
-		mode:    ClientModeEAPI,
+		domain:       domain,
+		domainPool:   KnownDomains(),
+		domainFailed: make(map[string]bool),
+		cookies:      make(map[string]string),
+		mode:         ClientModeEAPI,
 		// Read at construction, not package init: the CLI loads .env after
 		// all init functions have run.
 		downloadRetries: resolveDownloadRetries(os.Getenv(EnvRetries)),
@@ -151,6 +170,8 @@ func (c *Client) Logout() {
 }
 
 func (c *Client) Domain() string {
+	c.domainMu.RLock()
+	defer c.domainMu.RUnlock()
 	return c.domain
 }
 
@@ -168,7 +189,9 @@ func (c *Client) SetDomain(domain string) {
 		domain = CurrentDefaultDomain()
 	}
 
+	c.domainMu.Lock()
 	c.domain = domain
+	c.domainMu.Unlock()
 
 	if c.httpClient == nil || c.httpClient.Jar == nil {
 		return
@@ -222,7 +245,7 @@ func (c *Client) SetCookies(cookies map[string]string) {
 	c.loggedIn = true
 	c.cookiesMu.Unlock()
 
-	u, _ := url.Parse(c.domain)
+	u, _ := url.Parse(c.Domain())
 	c.httpClient.Jar.SetCookies(u, sessionCookies(u, cookies))
 }
 

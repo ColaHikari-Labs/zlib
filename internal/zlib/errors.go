@@ -3,6 +3,7 @@ package zlib
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 var (
@@ -36,6 +37,15 @@ var (
 	// ErrMirrorUnverified is returned when a domain offered as a user mirror
 	// does not itself answer as the Z-Library EAPI.
 	ErrMirrorUnverified = errors.New("zlibrary: mirror did not answer as Z-Library")
+	// ErrDomainPoolExhausted is returned when selecting a domain failed
+	// because not one pool candidate answered as the Z-Library EAPI. It is a
+	// statement about the whole pool, so only SelectDomain reports it: a
+	// request that stopped at its attempt cap or retry budget has not tried
+	// the rest of the pool and must not claim it is exhausted.
+	ErrDomainPoolExhausted = errors.New("zlibrary: no domain in the pool answered")
+	// ErrDomainRotationStopped is returned when a request stopped rotating at
+	// the attempt cap or the retry budget while untried candidates remained.
+	ErrDomainRotationStopped = errors.New("zlibrary: stopped rotating domains")
 )
 
 // BotProtectionError describes an anti-bot response returned by the upstream.
@@ -61,4 +71,64 @@ type HTTPStatusError struct {
 
 func (e *HTTPStatusError) Error() string {
 	return fmt.Sprintf("zlibrary: unexpected HTTP status %d at %s", e.StatusCode, e.URL)
+}
+
+// DomainPoolExhaustedError reports a selection that found no usable candidate.
+// Checks carries one result per pool member, in pool order.
+type DomainPoolExhaustedError struct {
+	Checks []DomainCheck
+	// Cause is the context error, when the probe phase was cut short.
+	Cause error
+}
+
+func (e *DomainPoolExhaustedError) Error() string {
+	reasons := make([]string, 0, len(e.Checks))
+	for _, check := range e.Checks {
+		reasons = append(reasons, check.Domain+": "+string(domainReasonForCheck(check)))
+	}
+	message := ErrDomainPoolExhausted.Error() + ": the domain pool is exhausted"
+	if len(reasons) > 0 {
+		message += " (" + strings.Join(reasons, ", ") + ")"
+	}
+	return message + "; run `zlib doctor` to see which domains answer"
+}
+
+func (e *DomainPoolExhaustedError) Unwrap() []error {
+	if e.Cause != nil {
+		return []error{ErrDomainPoolExhausted, e.Cause}
+	}
+	return []error{ErrDomainPoolExhausted}
+}
+
+// DomainRotationStoppedError reports a request that ran out of attempts or
+// retry time while pool members were still untried. It must not be confused
+// with an exhausted pool: most of the pool may still answer, and saying so
+// would send the user to `zlib doctor` only to see them listed as reachable.
+type DomainRotationStoppedError struct {
+	// Tried is how many candidates this request attempted.
+	Tried int
+	// Total is how many candidates were ranked for it.
+	Total int
+	// Untried holds the hosts this request did not attempt, without scheme.
+	Untried []string
+	// Cause is the last attempt's failure.
+	Cause error
+}
+
+func (e *DomainRotationStoppedError) Error() string {
+	message := fmt.Sprintf("%s: tried %d of %d candidate domains", ErrDomainRotationStopped, e.Tried, e.Total)
+	if len(e.Untried) > 0 {
+		message += "; not tried: " + strings.Join(e.Untried, ", ")
+	}
+	if e.Cause != nil {
+		message += "; last failure: " + e.Cause.Error()
+	}
+	return message + ". Run `zlib doctor` to see which of the remaining domains answer"
+}
+
+func (e *DomainRotationStoppedError) Unwrap() []error {
+	if e.Cause != nil {
+		return []error{ErrDomainRotationStopped, e.Cause}
+	}
+	return []error{ErrDomainRotationStopped}
 }
