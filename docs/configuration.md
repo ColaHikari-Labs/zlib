@@ -50,7 +50,9 @@ zlib config metadata google-key
 ```
 
 `zlib config` shows network, download, search, Kindle, WeRead and metadata settings together. The
-subcommands open the same TUI at a specific section or field. Use arrow keys
+subcommands open the same TUI at a specific section or field, except
+`zlib config network domain`, which prints the domain a request would start on
+and where it came from (`--json` gives the same as one row). Use arrow keys
 or Tab to select, Enter to edit, and Esc to return to the selected setting.
 The settings list keeps its controls and save feedback next to the fields;
 it shows an override notice only when another source supplies the active value.
@@ -58,8 +60,9 @@ The domain page lists your mirrors first, then the built-in domains, available
 ones at the top of each group, and marks the current one with `●`. Each row shows the result of the same EAPI probe as
 `doctor`: Available, Available via another host, or Unavailable (`zlib doctor
 --json` gives the reason); `r` checks again.
-Enter saves an available domain. `a` adds a mirror and `d` removes the selected
-one (see [Your own mirrors](#your-own-mirrors)).
+Enter keeps the row selected and reports that the pool picks the domain; the
+page never sets one. `a` adds a mirror and `d` removes the selected mirror
+(see [Your own mirrors](#your-own-mirrors)).
 
 Editors have Save, Cancel and Reset actions, reached with Tab. Enter in the
 input saves the value. Reset clears the global value after you save; higher
@@ -187,7 +190,8 @@ To see what the pool would use and why every other domain lost, run:
 
 ```sh
 zlib doctor
-zlib domain          # the selection and the probe results as JSON
+zlib domain          # the selection and a reason per candidate
+zlib domain --json   # the same as JSON
 ```
 
 `zlib doctor` prints a `Selection:` line naming the domain a request would use,

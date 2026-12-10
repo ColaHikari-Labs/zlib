@@ -21,7 +21,7 @@ It does not display the current directory or a persistent sign-in label. At 76
 columns or wider, command hints use two columns; smaller terminals use one.
 The hints show commands to type in the input; typing `/` opens the selectable
 command menu. Without a saved session, `zlib tui` opens the email and password
-form immediately when a domain is configured, and the domain list otherwise.
+form immediately: the pool picks the domain.
 Press Esc to reach the signed-out start screen, where Enter
 reopens login and `/` gives access to settings and domain checks. That screen
 shows a heading, a focused Log in button rendered by `renderActionButton`, and
@@ -102,7 +102,7 @@ soon as it answers. One Charm dot spinner with a count ("Checking domains… 3 o
 12") shows progress; rows never read "Checking". Esc returns.
 `zlib doctor` opens the same page in an interactive terminal. Results contain
 only available domains, without a status label on each row. The accent border
-marks the focused row; `Current domain` marks the configured domain, which gets
+marks the focused row; `Current domain` marks the domain the last request used, which gets
 initial focus when it answers, until you move the focus. Moving the focus does
 not change configuration. The Settings domain page fills each row's result the
 same way, with the same single spinner and count; pending rows stay blank.
@@ -176,7 +176,7 @@ selection style.
 | --- | --- |
 | Shell command input | `/` opens commands from a list; ↑/↓ cycles; Ctrl+K also opens it; Tab completes; Esc closes; pasted text needs Enter to run |
 | Profile | Full-screen account and daily download quota; the used count sits above a width-aware horizontal bar. Wide terminals show account fields in two columns. ↑/↓ or PgUp/PgDn scrolls when needed; r retries a failed request; Esc returns. |
-| Doctor | Full-screen available-domain list; the focused row has an accent border and the current configured domain has a separate marker; ↑/↓ selects, PgUp/PgDn scrolls, r checks again, Esc returns |
+| Doctor | Full-screen available-domain list; the focused row has an accent border and the domain the last request used has a separate marker; ↑/↓ selects, PgUp/PgDn scrolls, r checks again, Esc returns |
 | Book lists | ↑/↓ or j/k select; PgUp/PgDn scroll; Home/End jump; Enter opens download confirmation; q or Esc exits |
 | Search, saved books, history | ←/→ changes page |
 | Search results | Ctrl+F reopens Search filters in the shell; `/` reopens them in direct `zlib search`. Other lists have no filters, so their footer does not offer Ctrl+F |
