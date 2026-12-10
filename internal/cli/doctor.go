@@ -73,9 +73,19 @@ type doctorSelection struct {
 
 // doctorSelectionFor builds the selection line and the per-candidate reasons.
 // checks are doctor's own probe results, and the chosen domain is the one a run
-// would use: the remembered pool domain, or the first healthy answer.
+// would use: the remembered pool domain, or the first healthy answer. A mark
+// makes the run probe past the remembered domain, so doctor does too.
 func doctorSelectionFor(choice runDomain, checks []zlib.DomainCheck, demotions map[string]time.Time) doctorSelection {
 	chosen := choice.Domain
+	mode := choice.modeText()
+	probed := ""
+	if chosen != "" && zlib.DomainDemoted(demotions, chosen) {
+		// SelectDomain does not start on a demoted remembered domain: it probes
+		// and takes the first healthy answer, so doctor reports the same thing.
+		probed = chosen
+		chosen = ""
+		mode = "automatic (pool), first healthy answer"
+	}
 	if chosen == "" {
 		for _, check := range checks {
 			if domainCheckAvailable(check) {
@@ -87,17 +97,26 @@ func doctorSelectionFor(choice runDomain, checks []zlib.DomainCheck, demotions m
 	selection := doctorSelection{Reasons: map[string]zlib.DomainReason{}}
 	if chosen != "" {
 		selection.Reasons[chosen] = zlib.DomainReasonSelected
+		if zlib.DomainDemoted(demotions, chosen) {
+			// The mark is still on it: it answered the probe, so it is used, but
+			// the report keeps saying why it ranks behind unmarked mirrors.
+			selection.Reasons[chosen] = zlib.DomainReasonDemoted
+		}
 	}
 
 	line := "Selection: "
 	if chosen == "" {
-		line += "none · " + choice.modeText()
+		line += "none · " + mode
 	} else {
-		line += domainHostName(chosen) + " · " + choice.modeText()
+		line += domainHostName(chosen) + " · " + mode
+	}
+	if probed != "" {
+		selection.Reasons[probed] = zlib.DomainReasonDemoted
+		line += " · " + domainHostName(probed) + ": " + string(zlib.DomainReasonDemoted)
 	}
 
 	for _, check := range checks {
-		if check.Domain == chosen {
+		if check.Domain == chosen || check.Domain == probed {
 			continue
 		}
 		reason := zlib.DomainReasonNotProbed

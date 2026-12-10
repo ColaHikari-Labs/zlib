@@ -109,6 +109,71 @@ func TestDoctorSelectionReportsADemotedCandidate(t *testing.T) {
 	}
 }
 
+// A run probes past a demoted remembered domain, so doctor must not name it as
+// the selection: the line reports the first healthy answer instead and explains
+// the mark on the remembered row.
+func TestDoctorSelectionSkipsADemotedRememberedDomain(t *testing.T) {
+	clearDomainEnvironment(t)
+	choice := runDomain{Domain: "https://z-lib.gd", Remembered: true}
+	checks := []zlib.DomainCheck{
+		{Domain: "https://z-lib.gd", Status: zlib.DomainStatusNetworkError},
+		{Domain: "https://z-lib.gl", Status: zlib.DomainStatusHealthy, FinalURL: "https://z-lib.gl/eapi", ZLibEAPI: true},
+	}
+	demotions := map[string]time.Time{"z-lib.gd": time.Now()}
+
+	selection := doctorSelectionFor(choice, checks, demotions)
+	want := "Selection: z-lib.gl · automatic (pool), first healthy answer" +
+		" · z-lib.gd: " + string(zlib.DomainReasonDemoted)
+	if selection.Line != want {
+		t.Fatalf("selection line = %q, want %q", selection.Line, want)
+	}
+	if selection.Reasons["https://z-lib.gl"] != zlib.DomainReasonSelected {
+		t.Fatalf("reason for z-lib.gl = %q, want it selected", selection.Reasons["https://z-lib.gl"])
+	}
+	if selection.Reasons["https://z-lib.gd"] != zlib.DomainReasonDemoted {
+		t.Fatalf("reason for z-lib.gd = %q, want the demotion", selection.Reasons["https://z-lib.gd"])
+	}
+	if strings.Contains(selection.Line, "remembered") {
+		t.Fatalf("selection line still reports the demoted domain as remembered: %q", selection.Line)
+	}
+
+	table := ansi.Strip(doctorTable(selection, checks))
+	if !strings.Contains(table, "z-lib.gd") || !strings.Contains(table, string(zlib.DomainReasonDemoted)) {
+		t.Fatalf("doctor table lost the demotion reason:\n%s", table)
+	}
+
+	model := newDoctorPageModel([]string{"https://z-lib.gd", "https://z-lib.gl"}, "", choice, demotions, nil)
+	defer model.stop()
+	next, _ := model.Update(tea.WindowSizeMsg{Width: 420, Height: 30})
+	model = next.(doctorPageModel)
+	next, _ = model.Update(doctorResultMsg{sequence: model.sequence, checks: checks})
+	model = next.(doctorPageModel)
+	page := ansi.Strip(model.View().Content)
+	if !strings.Contains(page, selection.Line) {
+		t.Fatalf("doctor page lost the selection line %q:\n%s", selection.Line, page)
+	}
+}
+
+// A demoted host that still answers is the selection, because probing it is
+// what SelectDomain does; the report keeps the mark on it rather than hiding it.
+func TestDoctorSelectionKeepsTheMarkOnAnAnsweringHost(t *testing.T) {
+	clearDomainEnvironment(t)
+	choice := runDomain{Domain: "https://z-lib.gd", Remembered: true}
+	checks := []zlib.DomainCheck{
+		{Domain: "https://z-lib.gd", Status: zlib.DomainStatusHealthy, FinalURL: "https://z-lib.gd/eapi", ZLibEAPI: true},
+		{Domain: "https://z-lib.gl", Status: zlib.DomainStatusHealthy, FinalURL: "https://z-lib.gl/eapi", ZLibEAPI: true},
+	}
+	demotions := map[string]time.Time{"z-lib.gd": time.Now()}
+
+	selection := doctorSelectionFor(choice, checks, demotions)
+	if !strings.HasPrefix(selection.Line, "Selection: z-lib.gd · automatic (pool), first healthy answer") {
+		t.Fatalf("selection line = %q, want the probed first healthy answer", selection.Line)
+	}
+	if selection.Reasons["https://z-lib.gd"] != zlib.DomainReasonDemoted {
+		t.Fatalf("reason for the answering demoted host = %q, want the mark kept", selection.Reasons["https://z-lib.gd"])
+	}
+}
+
 // The piped table has to carry the same explanation as the page. It used to
 // keep only the usable domains, so a rejected candidate disappeared without a
 // reason while the interactive page explained it.

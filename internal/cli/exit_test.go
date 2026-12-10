@@ -122,6 +122,30 @@ func TestFormatCLIErrorNamesTheRemedy(t *testing.T) {
 			&deliveryError{target: targetKindle, path: "/books/a.epub", err: errors.New("kindle smtp password not set")},
 			"✗ Error: book saved to /books/a.epub, but Send to Kindle failed: kindle smtp password not set",
 		},
+		{
+			// Rotation stopped with candidates untried, so the pool is not
+			// exhausted: the rotation sentence and its counts must win over the
+			// anti-bot text the cause carries.
+			"rotation stopped",
+			&zlib.DomainRotationStoppedError{
+				Tried:   3,
+				Total:   14,
+				Untried: []string{"z-lib.sk", "z-lib.fm"},
+				Cause:   &zlib.BotProtectionError{StatusCode: 513, URL: "https://z-lib.fm/eapi/book/search"},
+			},
+			"✗ Error: zlibrary: stopped rotating domains: tried 3 of 14 candidate domains" +
+				"; not tried: z-lib.sk, z-lib.fm" +
+				"; last failure: zlibrary: blocked by anti-bot protection (HTTP 513) at https://z-lib.fm/eapi/book/search" +
+				". Run `zlib doctor` to see which of the remaining domains answer",
+		},
+		{
+			"pool exhausted",
+			&zlib.DomainPoolExhaustedError{Checks: []zlib.DomainCheck{
+				{Domain: "https://z-lib.gd", Status: zlib.DomainStatusNetworkError},
+			}},
+			"✗ Error: no domain in the pool answered:\nzlibrary: no domain in the pool answered: the domain pool is exhausted" +
+				" (https://z-lib.gd: unreachable); run `zlib doctor` to see which domains answer",
+		},
 		{"cancelled", errCancelled, "✗ Cancelled"},
 	}
 	for _, tt := range tests {
