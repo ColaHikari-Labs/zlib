@@ -44,7 +44,7 @@ Follow [the copy rules](references/copy.md) for every line of prose.
 
 ## Evidence to check
 
-- Login needs a configured domain or `--domain`. An example domain is not a
+- Login gets its domain from the pool. An example domain is not a
   guarantee of availability; direct readers to `zlib doctor`.
 - Search with a query prints a table; search without a query opens a form.
   JSON examples need an explicit query and a complete `id:hash` for downloading.

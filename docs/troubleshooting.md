@@ -11,7 +11,8 @@ zlib doctor
 zlib picks a domain itself: a run starts on the remembered one and moves to
 another pool member when it stops answering. `doctor` shows what that run would
 do. Its `Selection:` line names the domain a request would use, what decided it
-(pool, remembered, or a pin) and a reason for every other candidate.
+(remembered, or the first healthy answer) and a reason for every other
+candidate.
 
 When nothing answers, `doctor` exits with an error and `--json` prints `[]`. The
 selection line then lists each domain with `unreachable`, `challenge`,
@@ -45,41 +46,38 @@ Log in through your browser and export your own session cookies in Netscape/Mozi
 format. Import the file for the matching domain:
 
 ```sh
-zlib login --cookies ./cookies.txt --domain https://z-lib.gd
+zlib login --cookies ./cookies.txt
 ```
 
-Replace the example domain with the one matching your exported cookies. Import
-accepts unexpired root-path cookies that match the selected domain. Keep both the
-export and saved session private.
+Import accepts unexpired root-path cookies that match the domain the pool
+selects; export them from that domain. Keep both the export and saved session
+private.
 
 If the service reports `Incorrect email or password`, recheck your credentials.
 Use the interactive login prompt so shell quoting cannot alter the password.
 
 ## Commands fail after login succeeds
 
-A domain that worked yesterday can fail today, and a pin can keep zlib on it. A
-failure names the domain, and when a pin holds it, the pin:
+A domain that worked yesterday can fail today. zlib moves to another pool member
+when a request fails with a transport error, anti-bot protection or a retryable
+5xx answer, and remembers the domain that answered. When the pool has no more
+candidates the command says so, and `zlib doctor` prints the selection line with
+a reason per candidate.
 
-| The error says | What holds the domain | What to do |
-| --- | --- | --- |
-| `ZLIB_DOMAIN is set in the environment` | Your shell, a service unit or a container | Unset it and start zlib without it |
-| `ZLIB_DOMAIN in <path>` | That `.env` file | Delete the line, or choose Automatic in `zlib config` |
-| `the saved login is pinned to <domain>` | `zlib login --domain`, or a domain chosen in the settings page | Choose Automatic in `zlib config` |
+A domain can also answer API requests and still fail the download. A failure
+after the file link resolves records that mirror in `domain_failures` in
+`config.json`; later runs try it after the mirrors that have not failed, and its
+next successful download clears the mark. If a download keeps failing on one
+mirror, this is why another command may already be using a different domain.
 
-This order is also the priority: the environment outranks an `.env` file, and the
-saved login is used only when neither is set. The settings page rewrites only
-`~/.config/zlib/.env`; a `.env` in your working directory belongs to the project
-and has to be edited by hand.
-
-With no pin, the same failure means the pool ran out of candidates or stopped
-rotating; run `zlib doctor` to read the selection line. HTTP 503 can be
-temporary; a saved login does not guarantee that a domain remains reachable.
+HTTP 503 can be temporary; a saved login does not guarantee that a domain
+remains reachable.
 
 ## Not logged in or session expired
 
 Commands exit with code 3 and say whether there is no session or the server
 rejected the saved one (`session expired or was revoked`). Run `zlib login` in
-your terminal: it selects a domain from the pool, and `--domain URL` pins one.
+your terminal: it selects a domain from the pool.
 If password login is refused, use the [Cookie import procedure](#login-returns-authorization-failed).
 
 Agents need access to the same user environment and session. See

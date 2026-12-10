@@ -10,23 +10,18 @@ changes the saved domain. Its JSON uses `status: "healthy"`; the human table
 labels those entries `Available`. An empty array means no available candidate
 was found on this network.
 
-Give the user a concrete login command using a returned domain:
-
-```sh
-zlib login --domain https://z-lib.gd
-```
-
-The address above is an example, not a guaranteed working domain. Ask the user to
-complete the interactive login in their own terminal, then resume with
-`zlib profile --json`. The CLI saves the session and domain; the agent does not
-need to read `session.json` or receive the password.
+Ask the user to complete the interactive login in their own terminal with
+`zlib login`; it signs in on the domain the pool selects, so no domain has to be
+chosen or passed. Then resume with `zlib profile --json`. The CLI saves the
+session and the domain that answered; the agent does not need to read
+`session.json` or receive the password.
 
 If login returns `Authorization failed`, explain that some accounts require
 importing an existing browser session. The user can export their own Netscape
-Cookie file and run this locally, using the matching domain:
+Cookie file from the domain the pool uses and run this locally:
 
 ```sh
-zlib login --cookies ./cookies.txt --domain https://z-lib.gd
+zlib login --cookies ./cookies.txt
 ```
 
 Keep the exported file on the user's machine. Do not ask for its contents in chat.
@@ -37,8 +32,8 @@ interactive prompt. Do not retry a refused login across every domain.
 
 Run `zlib doctor --json` once. If the user has supplied a proxy, test it with
 `zlib doctor --proxy "proxy-url" --json`; avoid placing proxy credentials in a
-command or chat. Do not replace the configured domain merely because another
-candidate is available.
+command or chat. Do not suggest choosing a domain by hand: the pool selects one
+on each run and remembers the domain that answered.
 
 A domain outside the built-in list (a self-hosted or personal mirror) must be
 trusted first, because zlib sends the login to it. Never run
@@ -46,11 +41,12 @@ trusted first, because zlib sends the login to it. Never run
 `zlib mirrors add <domain>` in their own terminal and confirm it there.
 `zlib mirrors list --json` shows the trusted mirrors; `doctor` probes them too.
 
-Domain configuration precedence is process environment, working-directory `.env`,
-then `~/.config/zlib/.env`. Authenticated commands use the saved session domain
-when `ZLIB_DOMAIN` is absent or blank. Login's `--domain` overrides the domain for
-that login and updates the global `.env`, but a stale higher-priority assignment
-can still affect later commands.
+A run starts on the domain remembered from the last request, and moves to
+another pool member when that domain fails. A mirror that answers API requests
+but fails a download is ordered after the others on the next run until its next
+successful download. There is no environment variable and no saved preference to
+read or edit for this: `zlib doctor` reports the selection and the reason for
+every other candidate.
 
 If configuration needs editing, identify the applicable file and explain the
 change. Read or edit only the needed assignment; never dump `.env` or session

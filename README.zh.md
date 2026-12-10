@@ -67,17 +67,14 @@ winget install --id heartleo.zlib --exact
 
 ## 快速开始
 
-使用前需要一个 Z-Library 账号。先检测当前网络可用的域名：
+使用前需要一个 Z-Library 账号。zlib 会自动选择可用域名：
+一次运行从上次记住的域名开始，该域名不再响应时换用池中的另一个。
+`zlib doctor` 会显示将使用哪个域名，以及其余候选为何落选。
+
+运行后直接在表单中输入邮箱和密码：
 
 ```sh
-zlib doctor
-```
-
-选择结果中的域名，将下方示例 URL 替换为检测结果中的地址。
-运行后在表单中输入邮箱和密码：
-
-```sh
-zlib login --domain https://z-lib.gd
+zlib login
 zlib tui
 ```
 

@@ -79,8 +79,9 @@ zlib login
 zlib tui
 ```
 
-`zlib login --domain https://z-lib.gd` pins one mirror instead of letting the
-pool choose. See [Domains and proxies](docs/configuration.md#domains-and-proxies).
+A mirror that answers probes but fails a download is tried after the others on
+the next run, and a mirror that recovers comes back on its own. See
+[Domains and proxies](docs/configuration.md#domains-and-proxies).
 
 Press `/`, choose `/search`, enter a title, author, or ISBN, and press `Ctrl+S`.
 You can also type `/search dune` and press `Enter`. Select a book and press `Enter`

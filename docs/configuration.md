@@ -124,8 +124,6 @@ zlib config network proxy --json
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `ZLIB_DOMAIN` | Pin the EAPI domain instead of letting the pool choose | Unset (automatic) |
-| `ZLIB_DOMAIN_AUTO` | Set to `0`, `false`, `off` or `no` to keep the remembered domain and never rotate | On |
 | `ZLIB_PROXY` | HTTP, HTTPS or SOCKS proxy URL for Z-Library, and for online metadata lookups and cover downloads (`zlib meta --fetch`, `/meta`) | Standard `HTTP_PROXY` / `HTTPS_PROXY` environment settings |
 | `ZLIB_DOWNLOAD_DIR` | Download destination when `--dir` is omitted | Current directory |
 | `ZLIB_SEARCH_EXTENSIONS` | Default TUI and CLI search extensions, separated by commas | Unset (any format) |
@@ -196,34 +194,19 @@ zlib domain          # the selection and the probe results as JSON
 what decided it, and a reason per candidate (`unreachable`, `challenge`,
 `anti-bot`, `HTTP 503`, `not the Z-Library EAPI`, `reachable, not first`).
 
-### Pinning a domain
+### When a domain looks fine but downloads fail
 
-Automatic selection covers the common case; a pin overrides it. Three things
-pin a domain, in this order:
+A mirror can answer probes and EAPI requests and still fail the download itself:
+the file link answers 404, serves an HTML page instead of the file, or the body
+stream stops. A failure after the file link resolves records that mirror in
+`config.json` under `domain_failures`, and later runs try it after the mirrors
+that have not failed. The mark is cleared by the mirror's next successful
+download and expires after a day, so a mirror that recovers is used normally
+again. A mark only changes the order: it never removes a candidate, and if it is
+the only one, it is still used.
 
-| Pin | How it is set | How it is released |
-| --- | --- | --- |
-| `ZLIB_DOMAIN` in the environment | Your shell, a service unit, a container | Unset it and start zlib with the variable gone |
-| `ZLIB_DOMAIN` in an `.env` file | `./.env` or `~/.config/zlib/.env`, one assignment per file | Delete the line, or choose Automatic in the domain page |
-| The saved login | `zlib login --domain URL`, or picking a domain in the settings domain page | Choose Automatic in the domain page |
-
-A pinned domain is never rotated away from: if it fails, zlib reports that
-domain and names the pin rather than answering from a domain you did not choose.
-An assignment with an empty value pins nothing.
-
-Domain pins live in the global `.env` for the settings page; the working
-directory `.env` belongs to your project and zlib never rewrites it, so a pin
-there has to be released by hand.
-
-`ZLIB_DOMAIN_AUTO=0` (also `false`, `off` or `no`, in the environment or either
-`.env`) turns automatic selection off: zlib stays on the remembered domain and
-reports a failure instead of moving.
-
-```sh
-zlib doctor                  # which domain a run would use, and why
-ZLIB_DOMAIN=https://z-lib.gd zlib search dune    # one run, pinned
-zlib config                  # Settings / Domains: choose Automatic to unpin
-```
+A download you cancel yourself, and a local disk error, are not the mirror's
+fault and demote nothing.
 
 Domains must be HTTPS origins on the built-in allowlist or on your own mirror
 list. A pool domain is only used when it answers as the Z-Library EAPI on that

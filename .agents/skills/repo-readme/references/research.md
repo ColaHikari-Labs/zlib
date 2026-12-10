@@ -28,7 +28,7 @@ Raw README files fetched from the default branch of each repository.
   section links; then one paragraph saying what zlib is (Posting pattern).
 - Demo before installation (Crush, Atuin, superfile).
 - Install: one route per main platform; alternatives in `docs/installation.md`.
-- Quick start: account prerequisite → `zlib doctor` → `zlib login --domain` →
+- Quick start: account prerequisite → `zlib doctor` → `zlib login` →
   `zlib tui` → the exact keys for a first search and download.
 - **Terminal interface** and **Commands** are separate sections (Glow). The
   terminal section has a short first-session key table (k9s, smaller) and links

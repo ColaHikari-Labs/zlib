@@ -9,9 +9,8 @@ JSON directly and does not handle DiamWall challenges.
 ## Quick use
 
 ```bash
-# Let the pool pick a domain, or pin one for the login
+# The pool picks the domain the login uses
 zlib login
-zlib login --domain https://z-lib.gd
 
 # Later commands use the EAPI directly
 zlib search "golang"
@@ -21,7 +20,7 @@ zlib search "golang" --json
 You can also import a Netscape Cookie file you exported yourself:
 
 ```bash
-zlib login --cookies ./cookies.txt --domain https://z-lib.gd
+zlib login --cookies ./cookies.txt
 ```
 
 The session stores only the Cookies the server returned or you imported, never
@@ -121,11 +120,9 @@ France, Spain, the United Kingdom, Germany, India, Denmark and China may block
 these domains. When a browser cannot load them, changing DNS may help in some
 regions other than France. A VPN, or Tor Browser with the onion site, also works.
 
-A login takes `--domain` first, then `ZLIB_DOMAIN`, and otherwise selects a
-domain from the pool. `--domain` and the environment variable pin the domain, so
-later commands stay on it and report its failure instead of rotating away;
-choosing a domain in the settings page pins it too. Automatic selection is
-described under [Domains and proxies](configuration.md#domains-and-proxies).
+A login selects its domain from the pool, and the session remembers the domain
+that answered, so later commands start there. Automatic selection is described
+under [Domains and proxies](configuration.md#domains-and-proxies).
 EAPI login also checks `/eapi/info/domains`; when that check fails, the command
 suggests running `zlib doctor`. If the check redirects to another host, login
 switches to the final domain and validates it against the allowlist on its own.
