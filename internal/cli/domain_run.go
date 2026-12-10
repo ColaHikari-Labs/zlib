@@ -28,6 +28,9 @@ const (
 	pinEnvFile domainPin = "ZLIB_DOMAIN in an .env file"
 	// pinSession is a saved login the user pointed at one domain.
 	pinSession domainPin = "the saved login"
+	// pinFlag is the --domain flag: a choice for this sign-in, which the
+	// session then records as the saved login.
+	pinFlag domainPin = "the --domain flag"
 )
 
 // domainChoice is what a run should do with the domain: which one to start on,
@@ -62,6 +65,8 @@ func (c domainChoice) describePin() string {
 		return "ZLIB_DOMAIN is set in an .env file; choose Automatic in `zlib config` to let the pool choose"
 	case pinSession:
 		return "the saved login is pinned to " + c.Domain + "; choose Automatic in `zlib config` to let the pool choose"
+	case pinFlag:
+		return "--domain pinned " + c.Domain + " for this sign-in; run `zlib login` without it to let the pool choose"
 	}
 	return ""
 }
@@ -141,6 +146,39 @@ func domainAutoEnabled() bool {
 		return false
 	}
 	return true
+}
+
+// loginDomainChoice describes what fixed a login domain, so a failure names the
+// release action instead of telling the user to set ZLIB_DOMAIN.
+func loginDomainChoice(domain, source string) domainChoice {
+	choice := domainChoice{Domain: domain, Automatic: domainAutoEnabled()}
+	if source != config.DomainSourceUser {
+		return choice
+	}
+	choice.Automatic = false
+	// An environment or .env value is what pinned it; otherwise the flag did,
+	// unless this run is logging back into the pin a session already records.
+	if strings.TrimSpace(os.Getenv(zlib.EnvDomain)) != "" {
+		choice.Pin, choice.PinPath = domainPinFor(domain)
+		return choice
+	}
+	if session, err := config.LoadSession(); err == nil && strings.TrimSpace(session.Domain) == domain {
+		choice.Pin = pinSession
+		return choice
+	}
+	choice.Pin = pinFlag
+	return choice
+}
+
+// enableDomainRotation gives a signing-in client the pool when the pool chose
+// the domain, so a mirror that stops answering mid-sign-in moves to the next
+// candidate instead of failing the login. A pinned domain keeps its one origin.
+func enableDomainRotation(c *zlib.Client, source string) {
+	if source != config.DomainSourcePool || !domainAutoEnabled() {
+		return
+	}
+	c.SetDomainPool(domainPool())
+	c.SetAutomaticDomain(true)
 }
 
 // resolveRunDomain picks the domain a command runs on, probing the pool only

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,6 +114,56 @@ func TestDoctorSelectionNamesEveryReason(t *testing.T) {
 	} {
 		if selection.Reasons[domain] != want {
 			t.Fatalf("reason for %s = %q, want %q", domain, selection.Reasons[domain], want)
+		}
+	}
+}
+
+// The piped table has to carry the same explanation as the page. It used to
+// keep only the usable domains, so a rejected candidate disappeared without a
+// reason while the interactive page explained it.
+func TestDoctorTableNamesEveryRejectedCandidate(t *testing.T) {
+	clearDomainEnvironment(t)
+	checks := []zlib.DomainCheck{
+		{Domain: "https://z-lib.gd", Status: zlib.DomainStatusHealthy, FinalURL: "https://z-lib.gd/eapi/info/domains", ZLibEAPI: true},
+		{Domain: "https://z-lib.sk", Status: zlib.DomainStatusChallenged},
+		{Domain: "https://zlib.bz", Status: zlib.DomainStatusDiamWallBlocked, HTTPStatus: 513},
+		{Domain: "https://z-lib.fm", Status: zlib.DomainStatusNetworkError},
+		{Domain: "https://z-lib.by", Status: zlib.DomainStatusHTTPError, HTTPStatus: 503},
+		{Domain: "https://z-lib.gl", Status: zlib.DomainStatusHealthy},
+	}
+
+	originalPool, originalProbe := domainPool, probeDomainChecks
+	domainPool = func() []string {
+		return []string{"https://z-lib.gd", "https://z-lib.sk", "https://zlib.bz", "https://z-lib.fm", "https://z-lib.by", "https://z-lib.gl"}
+	}
+	probeDomainChecks = func(context.Context, []string, zlib.DomainProbeOptions) []zlib.DomainCheck { return checks }
+	t.Cleanup(func() { domainPool, probeDomainChecks = originalPool, originalProbe })
+
+	out, err := executeRootForTest(t, "doctor")
+	if err != nil {
+		t.Fatalf("doctor error = %v", err)
+	}
+	table := ansi.Strip(out)
+	for host, reason := range map[string]string{
+		"z-lib.gd": "selected",
+		"z-lib.sk": "challenge",
+		"zlib.bz":  "anti-bot",
+		"z-lib.fm": "unreachable",
+		"z-lib.by": "HTTP 503",
+		"z-lib.gl": "not the Z-Library EAPI",
+	} {
+		if !strings.Contains(table, host) {
+			t.Fatalf("the table dropped %s:\n%s", host, table)
+		}
+		row := ""
+		for _, line := range strings.Split(table, "\n") {
+			if strings.Contains(line, "\u2502 "+host) {
+				row = line
+				break
+			}
+		}
+		if !strings.Contains(row, reason) {
+			t.Fatalf("row for %s = %q, want the reason %q:\n%s", host, row, reason, table)
 		}
 	}
 }

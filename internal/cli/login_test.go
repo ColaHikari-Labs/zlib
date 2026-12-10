@@ -106,7 +106,7 @@ func TestResolveEAPIDomainKeepsDirectOrigin(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := resolveEAPIDomain(context.Background(), server.URL)
+	got, err := resolveEAPIDomain(context.Background(), domainChoice{Domain: server.URL})
 	if err != nil {
 		t.Fatalf("resolveEAPIDomain() error = %v", err)
 	}
@@ -127,7 +127,7 @@ func TestResolveEAPIDomainRejectsRedirectOffAllowlist(t *testing.T) {
 	}))
 	defer redirector.Close()
 
-	_, err := resolveEAPIDomain(context.Background(), redirector.URL)
+	_, err := resolveEAPIDomain(context.Background(), domainChoice{Domain: redirector.URL})
 	if err == nil {
 		t.Fatal("resolveEAPIDomain() accepted a redirect to a host outside the allowlist")
 	}
@@ -142,7 +142,7 @@ func TestResolveEAPIDomainRejectsUnhealthyOrigin(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := resolveEAPIDomain(context.Background(), server.URL)
+	_, err := resolveEAPIDomain(context.Background(), domainChoice{Domain: server.URL})
 	if err == nil {
 		t.Fatal("resolveEAPIDomain() accepted an origin that does not serve the EAPI")
 	}

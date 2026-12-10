@@ -1111,12 +1111,15 @@ func shellLogin(ctx context.Context, fields []formField) shellText {
 	if err != nil {
 		return shellText{err: err}
 	}
-	domain, err = resolveEAPIDomain(ctx, domain)
+	choice := loginDomainChoice(domain, source)
+	domain, err = resolveEAPIDomain(ctx, choice)
 	if err != nil {
 		return shellText{err: err}
 	}
 	c := zlib.NewClient()
 	c.SetDomain(domain)
+	// The TUI signs in on the same pool choice, so it rotates the same way.
+	enableDomainRotation(c, source)
 	if err = c.LoginEAPIContext(ctx, fields[0].value, fields[1].value); err != nil {
 		return shellText{err: err}
 	}

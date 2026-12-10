@@ -83,18 +83,20 @@ func loginAccount(ctx context.Context, opts loginOptions) (config.Account, bool,
 	if err != nil {
 		return config.Account{}, false, err
 	}
+	choice := loginDomainChoice(domain, source)
 	mode := string(zlib.ClientModeEAPI)
 	if opts.CookieFile != "" {
 		if opts.Email != "" || opts.Password != "" {
 			return config.Account{}, false, fmt.Errorf("--cookies cannot be combined with --email or --password")
 		}
-		resolved, err := resolveEAPIDomain(ctx, domain)
+		resolved, err := resolveEAPIDomain(ctx, choice)
 		if err != nil {
 			return config.Account{}, false, err
 		}
 		if resolved != domain {
 			lipgloss.Fprintf(out, "%s %s redirects to %s; logging in there.\n", colorCyan(symbolInfo), domain, resolved)
 			domain = resolved
+			choice.Domain = resolved
 		}
 		account, count, err := importCookieSession(opts.CookieFile, domain, opts.Label, source, time.Now())
 		if err != nil {
@@ -129,16 +131,20 @@ func loginAccount(ctx context.Context, opts loginOptions) (config.Account, bool,
 		email, password = fields[0].value, fields[1].value
 	}
 
-	resolved, err := resolveEAPIDomain(ctx, domain)
+	resolved, err := resolveEAPIDomain(ctx, choice)
 	if err != nil {
 		return config.Account{}, false, err
 	}
 	if resolved != domain {
 		lipgloss.Fprintf(out, "%s %s redirects to %s; logging in there.\n", colorCyan(symbolInfo), domain, resolved)
 		domain = resolved
+		choice.Domain = resolved
 	}
 	c := zlib.NewClient()
 	c.SetDomain(domain)
+	// A pool pick may rotate mid-login, so a mirror that starts refusing does
+	// not fail a sign-in the next candidate could have answered.
+	enableDomainRotation(c, source)
 	if err := c.LoginEAPI(email, password); err != nil {
 		return config.Account{}, false, fmt.Errorf("login failed: %w", err)
 	}
@@ -194,10 +200,17 @@ const eapiProbePath = "/eapi/info/domains"
 // 302s to zlib.bz) arrives at the target as a bare GET and comes back 404 --
 // the failure reported in issue #18. Resolving up front is also what keeps the
 // saved session domain on a host the allowlist accepts later.
-func resolveEAPIDomain(ctx context.Context, domain string) (string, error) {
+func resolveEAPIDomain(ctx context.Context, choice domainChoice) (string, error) {
+	domain := choice.Domain
 	check := zlib.ProbeDomainWithOptions(ctx, domain, zlib.DomainProbeOptions{Path: eapiProbePath})
 	if check.Status != zlib.DomainStatusHealthy {
-		return "", fmt.Errorf("%s is not usable for EAPI (%s): set %s to a domain reported healthy by `zlib doctor`, or pass --domain", domain, check.Status, zlib.EnvDomain)
+		// A pin is the user's own choice, so the message names it and the one
+		// action that releases it. A pool pick is ours to fix: point at the
+		// diagnosis, never at setting ZLIB_DOMAIN by hand.
+		if choice.Pinned() {
+			return "", fmt.Errorf("%s is not usable for EAPI (%s). %s.", domain, check.Status, choice.describePin())
+		}
+		return "", fmt.Errorf("%s is not usable for EAPI (%s); run `zlib doctor` to see which pool domains answer", domain, check.Status)
 	}
 
 	requested, err := url.Parse(domain)
@@ -235,6 +248,22 @@ func resolveLoginDomain(ctx context.Context, flagDomain string) (string, string,
 			return "", "", fmt.Errorf("EAPI requires an allowed Z-Library domain in %s: %w", zlib.EnvDomain, err)
 		}
 		return allowed, config.DomainSourceUser, nil
+	}
+
+	// Nothing is pinned, so the saved session decides first — a domain a
+	// previous run remembered, or one the user pinned by logging in with it.
+	// ZLIB_DOMAIN_AUTO=0 keeps login there too, exactly like every other
+	// command, instead of probing the pool.
+	session, _ := config.LoadSession()
+	if remembered := strings.TrimSpace(session.Domain); remembered != "" {
+		source := config.DomainSourcePool
+		if session.DomainSource == config.DomainSourceUser {
+			source = config.DomainSourceUser
+		}
+		return remembered, source, nil
+	}
+	if !domainAutoEnabled() {
+		return "", "", fmt.Errorf("%w: nothing is saved and %s turns automatic selection off", zlib.ErrNoDomain, zlib.EnvDomainAuto)
 	}
 
 	// The pool is already origins: built-in suffixes or mirrors the user

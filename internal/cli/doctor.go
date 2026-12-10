@@ -37,14 +37,18 @@ var doctorCmd = &cobra.Command{
 			}
 			return err
 		}
-		results := checkAvailableDomains(cmd.Context(), domainPool(), proxyURL)
+		// Probe once and keep every answer: the table explains each rejected
+		// candidate, while --json and the exit status only care about the
+		// usable ones.
+		results := probeDomainChecks(cmd.Context(), domainPool(), zlib.DomainProbeOptions{ProxyURL: proxyURL, Path: "/eapi/info/domains"})
+		available := availableDomains(results)
 		if jsonOut {
-			if err := printJSONTo(cmd.OutOrStdout(), results); err != nil {
+			if err := printJSONTo(cmd.OutOrStdout(), available); err != nil {
 				return err
 			}
-			return noDomainsError(results)
+			return noDomainsError(available)
 		}
-		if err := noDomainsError(results); err != nil {
+		if err := noDomainsError(available); err != nil {
 			return err
 		}
 
@@ -173,7 +177,7 @@ func doctorTable(selection doctorSelection, results []zlib.DomainCheck) string {
 	return table.New().
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(lipgloss.NewStyle().Foreground(currentTheme.Accent)).
-		Headers("Available domains", "Why").
+		Headers("Domain", "Why").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			pad := lipgloss.NewStyle().PaddingLeft(1).PaddingRight(1)
@@ -207,8 +211,12 @@ func doctorCurrentDomain() string {
 }
 
 func checkAvailableDomains(ctx context.Context, candidates []string, proxy string) []zlib.DomainCheck {
-	return availableDomains(zlib.ProbeDomainsWithOptions(ctx, candidates, zlib.DomainProbeOptions{ProxyURL: proxy, Path: "/eapi/info/domains"}))
+	return availableDomains(probeDomainChecks(ctx, candidates, zlib.DomainProbeOptions{ProxyURL: proxy, Path: "/eapi/info/domains"}))
 }
+
+// probeDomainChecks is the probe behind the plain doctor output. It is a
+// variable so a test can feed a mixed set of results without a network.
+var probeDomainChecks = zlib.ProbeDomainsWithOptions
 
 func availableDomains(results []zlib.DomainCheck) []zlib.DomainCheck {
 	available := make([]zlib.DomainCheck, 0, len(results))
