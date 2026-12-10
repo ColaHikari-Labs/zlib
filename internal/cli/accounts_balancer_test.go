@@ -19,6 +19,13 @@ import (
 	"github.com/heartleo/zlib/internal/zlib"
 )
 
+// servedFile is the name the fake file endpoint offers, and the fixture has no
+// Content-Disposition, so the client names the download after the URL. The
+// fixture and the assertions both read this constant: a hand-written literal
+// could drift to another capitalisation, which a case-insensitive filesystem
+// hides and a case-sensitive one fails.
+const servedFile = "book.epub"
+
 // quotaFixture is one fake Z-Library account: it answers the profile, the book
 // and the file request, and it can run out of daily quota.
 type quotaFixture struct {
@@ -50,14 +57,14 @@ func newQuotaFixture(t *testing.T, remaining int) *quotaFixture {
 				fmt.Fprint(w, `{"success":0,"error":"Daily download limit reached"}`)
 				return
 			}
-			fmt.Fprintf(w, `{"success":1,"file":{"downloadLink":%q}}`, "http://"+r.Host+"/book.epub")
+			fmt.Fprintf(w, `{"success":1,"file":{"downloadLink":%q}}`, "http://"+r.Host+"/"+servedFile)
 			return
 		}
 		f.books.Add(1)
 		id, hash := pathSegments(r.URL.Path, "/eapi/book/")
 		fmt.Fprintf(w, `{"success":1,"book":{"id":"%s","hash":"%s","title":"Book","extension":"epub"}}`, id, hash)
 	})
-	mux.HandleFunc("/book.epub", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/"+servedFile, func(w http.ResponseWriter, r *http.Request) {
 		f.record(r)
 		fmt.Fprint(w, "EPUB-CONTENT")
 	})
@@ -224,7 +231,7 @@ func TestPoolRotatesWhenTheAccountRunsOut(t *testing.T) {
 	if _, err := attempt.Download(context.Background(), dir, nil); err != nil {
 		t.Fatalf("Download() error = %v, want the next account to serve it", err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "Book.epub"))
+	data, err := os.ReadFile(filepath.Join(dir, servedFile))
 	if err != nil {
 		t.Fatalf("downloaded file: %v", err)
 	}
