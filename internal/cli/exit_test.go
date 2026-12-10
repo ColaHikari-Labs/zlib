@@ -105,7 +105,7 @@ func TestFormatCLIErrorNamesTheRemedy(t *testing.T) {
 		{
 			"mirror unreachable",
 			&url.Error{Op: "Get", URL: "https://z-lib.gd/eapi/user/profile", Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}},
-			"✗ Error: network request failed (z-lib.gd). Check your connection, or run `zlib doctor` to find a reachable domain.",
+			"✗ Error: network request failed (z-lib.gd). Check your connection, or run `zlib doctor` to see the selection.",
 		},
 		{
 			// zlib update talks to GitHub; switching mirrors would not help.
@@ -116,7 +116,7 @@ func TestFormatCLIErrorNamesTheRemedy(t *testing.T) {
 		{
 			"diamwall",
 			&zlib.BotProtectionError{StatusCode: 513, URL: "https://z-lib.fm/eapi/book/search"},
-			"✗ Error: zlibrary: blocked by anti-bot protection (HTTP 513) at https://z-lib.fm/eapi/book/search. This mirror is behind DiamWall; run `zlib doctor` and set ZLIB_DOMAIN to a reachable domain.",
+			"✗ Error: zlibrary: blocked by anti-bot protection (HTTP 513) at https://z-lib.fm/eapi/book/search. This mirror is behind DiamWall; run `zlib doctor` to see the selection.",
 		},
 		{
 			"kindle after download",

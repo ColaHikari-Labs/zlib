@@ -22,7 +22,7 @@ func doctorAvailable(domain string) zlib.DomainCheck {
 }
 
 func TestDoctorPageListsOnlyAvailableDomains(t *testing.T) {
-	m := newDoctorPageModel([]string{"one", "two", "three"}, "", "https://z-lib.gd", nil)
+	m := newDoctorPageModel([]string{"one", "two", "three"}, "", domainChoice{Domain: "https://z-lib.gd"}, nil)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = next.(doctorPageModel)
 	next, _ = m.Update(doctorResultMsg{sequence: m.sequence, checks: []zlib.DomainCheck{
@@ -39,7 +39,10 @@ func TestDoctorPageListsOnlyAvailableDomains(t *testing.T) {
 	if !view.AltScreen ||
 		!strings.Contains(text, "https://z-lib.gd  · Current domain") ||
 		!strings.Contains(text, "│ https://z-lib.gd") ||
-		!strings.Contains(text, "z-lib.gd") || !strings.Contains(text, "z-lib.gl") || strings.Contains(text, "z-lib.sk") {
+		!strings.Contains(text, "z-lib.gd") || !strings.Contains(text, "z-lib.gl") ||
+		// A challenged domain may only appear in the selection line's reason,
+		// never as a row: doctor lists what a request could actually use.
+		strings.Contains(text, "│ https://z-lib.sk") {
 		t.Fatalf("doctor page displayed incorrect domains: %q", text)
 	}
 	if strings.Contains(text, "Available ·") || strings.Contains(text, " available") || strings.Contains(text, " selected") {
@@ -67,7 +70,7 @@ func TestDoctorPageListsOnlyAvailableDomains(t *testing.T) {
 }
 
 func TestDoctorPageRetryRejectsOldResultsAndCancelsOnExit(t *testing.T) {
-	m := newDoctorPageModel([]string{"https://z-lib.gd"}, "", "", nil)
+	m := newDoctorPageModel([]string{"https://z-lib.gd"}, "", domainChoice{Domain: ""}, nil)
 	oldContext, oldSequence := m.ctx, m.sequence
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = next.(doctorPageModel)
@@ -93,7 +96,7 @@ func TestDoctorPageRetryRejectsOldResultsAndCancelsOnExit(t *testing.T) {
 }
 
 func TestDoctorPageInitiallyFocusesCurrentDomain(t *testing.T) {
-	m := newDoctorPageModel(nil, "", "https://z-lib.gl", nil)
+	m := newDoctorPageModel(nil, "", domainChoice{Domain: "https://z-lib.gl"}, nil)
 	defer m.stop()
 	next, _ := m.Update(doctorResultMsg{sequence: m.sequence, checks: []zlib.DomainCheck{
 		doctorAvailable("https://z-lib.gd"), doctorAvailable("https://z-lib.gl"),
@@ -110,7 +113,7 @@ func TestDoctorPageInitiallyFocusesCurrentDomain(t *testing.T) {
 }
 
 func TestDoctorPageScrollsLongDomainList(t *testing.T) {
-	m := newDoctorPageModel(nil, "", "", nil)
+	m := newDoctorPageModel(nil, "", domainChoice{Domain: ""}, nil)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 40, Height: 14})
 	m = next.(doctorPageModel)
 	checks := make([]zlib.DomainCheck, 12)
@@ -130,7 +133,7 @@ func TestDoctorPageScrollsLongDomainList(t *testing.T) {
 // under one loading animation; unavailable ones never appear.
 func TestDoctorPageShowsDomainsAsTheyAnswer(t *testing.T) {
 	candidates := []string{"https://z-lib.gd", "https://z-lib.sk", "https://z-lib.gl", "https://2.z-lib.gd"}
-	m := newDoctorPageModel(candidates, "", "https://z-lib.gl", nil)
+	m := newDoctorPageModel(candidates, "", domainChoice{Domain: "https://z-lib.gl"}, nil)
 	defer m.stop()
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = next.(doctorPageModel)
@@ -151,7 +154,7 @@ func TestDoctorPageShowsDomainsAsTheyAnswer(t *testing.T) {
 	if !m.loading || strings.Count(v, "Checking") != 1 || !strings.Contains(v, "Checking domains… 3 of 4") {
 		t.Fatalf("one progress line expected while checking:\n%s", v)
 	}
-	if strings.Contains(v, "z-lib.sk") || strings.Index(v, "https://z-lib.gd") > strings.Index(v, "https://2.z-lib.gd") || strings.Contains(v, "No available") {
+	if strings.Contains(v, "│ https://z-lib.sk") || strings.Index(v, "https://z-lib.gd") > strings.Index(v, "https://2.z-lib.gd") || strings.Contains(v, "No available") {
 		t.Fatalf("list must show only available domains, in candidate order:\n%s", v)
 	}
 
@@ -201,7 +204,7 @@ func TestDoctorPageListGrowsWhileChecksRun(t *testing.T) {
 		go func() { wg.Wait(); close(ch) }()
 		return ch
 	}
-	m := newDoctorPageModel(candidates, "", "", probe)
+	m := newDoctorPageModel(candidates, "", domainChoice{Domain: ""}, probe)
 	defer m.stop()
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = next.(doctorPageModel)

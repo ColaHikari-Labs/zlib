@@ -11,6 +11,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/heartleo/zlib/internal/zlib"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 func TestFormatCLIErrorConvertsEOFToFriendlyMessage(t *testing.T) {
@@ -65,6 +67,9 @@ func executeRootForTest(t *testing.T, args ...string) (string, error) {
 		rootCmd.SetOut(os.Stdout)
 		rootCmd.SetErr(os.Stderr)
 		rootCmd.SetArgs(nil)
+		// pflag keeps a parsed value on the shared command, so a later test that
+		// calls RunE directly would inherit --json and other switches.
+		resetCommandFlags(rootCmd)
 	})
 
 	_, err := rootCmd.ExecuteC()
@@ -72,6 +77,17 @@ func executeRootForTest(t *testing.T, args ...string) (string, error) {
 		t.Logf("stderr: %s", errOut.String())
 	}
 	return out.String(), err
+}
+
+// resetCommandFlags returns every flag under cmd to its declared default.
+func resetCommandFlags(cmd *cobra.Command) {
+	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		_ = f.Value.Set(f.DefValue)
+		f.Changed = false
+	})
+	for _, child := range cmd.Commands() {
+		resetCommandFlags(child)
+	}
 }
 
 func TestHiddenCompletionCommandGeneratesZshScript(t *testing.T) {

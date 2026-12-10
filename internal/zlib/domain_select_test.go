@@ -99,8 +99,8 @@ func TestDomainReasonForCheckNamesEachFailure(t *testing.T) {
 		{DomainCheck{Status: DomainStatusRedirectLoop}, DomainReasonUnreachable},
 	}
 	for _, tt := range tests {
-		if got := domainReasonForCheck(tt.check); got != tt.want {
-			t.Errorf("domainReasonForCheck(%+v) = %q, want %q", tt.check, got, tt.want)
+		if got := DomainReasonForCheck(tt.check); got != tt.want {
+			t.Errorf("DomainReasonForCheck(%+v) = %q, want %q", tt.check, got, tt.want)
 		}
 	}
 }

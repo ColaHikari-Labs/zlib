@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/heartleo/zlib/internal/config"
 	zlib "github.com/heartleo/zlib/internal/zlib"
 )
 
@@ -49,6 +50,22 @@ func (m settingsModel) domainCandidates() []string {
 		candidates = append(candidates, current)
 	}
 	return candidates
+}
+
+// domainPageSubtitle says what decides the domain right now: the pool, or a pin
+// the user has to release deliberately.
+func domainPageSubtitle(current string) string {
+	if current == "" {
+		return "Current: Automatic (pool)"
+	}
+	host := bookCell(strings.TrimPrefix(current, "https://"))
+	pin, _ := domainPinFor(current)
+	if pin == pinNone {
+		if session, err := config.LoadSession(); err != nil || session.DomainSource != config.DomainSourceUser {
+			return "Current: " + host + " (●)"
+		}
+	}
+	return "Current: " + host + " (●) · pinned"
 }
 
 // currentDomain is the saved domain in origin form, or "" when unset.
@@ -379,7 +396,7 @@ func (m settingsModel) confirmMirror() (settingsModel, tea.Cmd, bool) {
 		m.sortDomains()
 		m.message = "Removed " + host
 		if current {
-			m.message += " · it was your current domain; choose another"
+			m.message += " · it was your current domain; the pool picks another"
 		}
 	}
 	return m, nil, true
@@ -405,10 +422,7 @@ func (m settingsModel) domainView(w, h int) tea.View {
 	}
 
 	current := m.currentDomain()
-	subtitle := "Current: Automatic"
-	if current != "" {
-		subtitle = "Current: " + bookCell(strings.TrimPrefix(current, "https://")) + " (●)"
-	}
+	subtitle := domainPageSubtitle(current)
 	title := "Settings / Domains"
 	section := lipgloss.NewStyle().Foreground(currentTheme.Accent).Bold(true)
 	muted := lipgloss.NewStyle().Foreground(currentTheme.Muted)

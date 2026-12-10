@@ -35,13 +35,19 @@ type doctorDoneMsg struct{ sequence uint64 }
 type doctorDomainItem struct {
 	check   zlib.DomainCheck
 	current bool
+	reason  zlib.DomainReason
 }
 
 func (i doctorDomainItem) Title() string {
+	title := i.check.Domain
 	if i.current {
-		return i.check.Domain + "  · Current domain"
+		// The chosen row needs no reason: the selection line names it.
+		return title + "  · Current domain"
 	}
-	return i.check.Domain
+	if i.reason != "" {
+		title += "  · " + string(i.reason)
+	}
+	return title
 }
 func (i doctorDomainItem) Description() string { return "" }
 func (i doctorDomainItem) FilterValue() string { return i.check.Domain }
@@ -52,6 +58,8 @@ type doctorPageModel struct {
 	probe      doctorProbeFunc
 	candidates []string
 	proxy      string
+	choice     domainChoice
+	selection  doctorSelection
 	current    string
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -63,12 +71,15 @@ type doctorPageModel struct {
 	// Results arrive one at a time. found keeps the available ones in
 	// candidate order, checked counts every finished probe, and moved records
 	// that the user chose a row, so later arrivals no longer steal the cursor.
-	found   map[int]zlib.DomainCheck
+	found map[int]zlib.DomainCheck
+	// seen keeps every finished check, so the selection line can keep
+	// explaining the domains the list leaves out.
+	seen    []zlib.DomainCheck
 	checked int
 	moved   bool
 }
 
-func newDoctorPageModel(candidates []string, proxy, current string, probe doctorProbeFunc) doctorPageModel {
+func newDoctorPageModel(candidates []string, proxy string, choice domainChoice, probe doctorProbeFunc) doctorPageModel {
 	if probe == nil {
 		probe = streamDomainChecks
 	}
@@ -88,7 +99,8 @@ func newDoctorPageModel(candidates []string, proxy, current string, probe doctor
 	ctx, cancel := context.WithCancel(context.Background())
 	return doctorPageModel{
 		list: items, spinner: s, probe: probe, candidates: candidates, proxy: proxy,
-		current: current, ctx: ctx, cancel: cancel, sequence: 1, loading: true, width: 80, height: 24,
+		choice: choice, selection: doctorSelectionFor(choice, nil), current: choice.Domain,
+		ctx: ctx, cancel: cancel, sequence: 1, loading: true, width: 80, height: 24,
 	}
 }
 
@@ -96,7 +108,12 @@ func doctorListDelegate(width int) list.DefaultDelegate {
 	delegate := list.NewDefaultDelegate()
 	delegate.ShowDescription = false
 	delegate.SetSpacing(1)
-	delegate.Styles.NormalTitle = lipgloss.NewStyle().Foreground(currentTheme.Title).PaddingLeft(2)
+	// A long reason truncates rather than wrapping: wrapping would change the
+	// number of rows a page holds and push other domains off the screen.
+	delegate.Styles.NormalTitle = lipgloss.NewStyle().
+		Foreground(currentTheme.Title).
+		PaddingLeft(2).
+		MaxWidth(max(1, width-4))
 	delegate.Styles.SelectedTitle = lipgloss.NewStyle().
 		Border(lipgloss.NormalBorder(), false, false, false, true).
 		BorderForeground(currentTheme.Accent).
@@ -141,16 +158,32 @@ func (m *doctorPageModel) showFound() tea.Cmd {
 	}
 	items := make([]list.Item, 0, len(indexes))
 	selected := 0
+	m.selection = doctorSelectionFor(m.choice, m.seen)
+	chosen := m.selectedDomain()
 	for _, i := range indexes {
 		check := m.found[i]
 		if (m.moved && check.Domain == previous) || (!m.moved && check.Domain == m.current) {
 			selected = len(items)
 		}
-		items = append(items, doctorDomainItem{check: check, current: check.Domain == m.current})
+		items = append(items, doctorDomainItem{
+			check:   check,
+			current: check.Domain == chosen || check.Domain == m.current,
+			reason:  m.selection.Reasons[check.Domain],
+		})
 	}
 	cmd := m.list.SetItems(items)
 	m.list.Select(selected)
 	return cmd
+}
+
+// selectedDomain is the domain the page says a run would use.
+func (m doctorPageModel) selectedDomain() string {
+	for domain, reason := range m.selection.Reasons {
+		if reason == zlib.DomainReasonSelected {
+			return domain
+		}
+	}
+	return m.choice.Domain
 }
 
 func (m *doctorPageModel) stop() {
@@ -171,6 +204,7 @@ func (m doctorPageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.checked++
+		m.seen = append(m.seen, msg.check)
 		if len(availableDomains([]zlib.DomainCheck{msg.check})) == 1 {
 			if m.found == nil {
 				m.found = map[int]zlib.DomainCheck{}
@@ -193,13 +227,20 @@ func (m doctorPageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.loading = false
 		available := availableDomains(msg.checks)
+		m.seen = msg.checks
+		m.selection = doctorSelectionFor(m.choice, m.seen)
+		chosen := m.selectedDomain()
 		items := make([]list.Item, 0, len(available))
 		selected := 0
 		for _, check := range available {
-			if check.Domain == m.current {
+			if check.Domain == chosen || (chosen == "" && check.Domain == m.current) {
 				selected = len(items)
 			}
-			items = append(items, doctorDomainItem{check: check, current: check.Domain == m.current})
+			items = append(items, doctorDomainItem{
+				check:   check,
+				current: check.Domain == chosen || check.Domain == m.current,
+				reason:  m.selection.Reasons[check.Domain],
+			})
 		}
 		cmd := m.list.SetItems(items)
 		m.list.Select(selected)
@@ -222,6 +263,8 @@ func (m doctorPageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sequence++
 			m.loading = true
 			m.found, m.checked, m.moved = nil, 0, false
+			m.seen = nil
+			m.selection = doctorSelectionFor(m.choice, nil)
 			m.list.SetItems(nil)
 			return m, tea.Batch(m.spinner.Tick, m.check())
 		case "up", "down", "k", "j", "pgup", "pgdown", "home", "end":
@@ -242,15 +285,15 @@ func (m doctorPageModel) View() tea.View {
 		// the moment they answer.
 		progress := fmt.Sprintf("%s Checking domains… %d of %d", m.spinner.View(), m.checked, len(m.candidates))
 		if len(m.list.Items()) == 0 {
-			return screenView(m.width, m.height, "Doctor", "", "  "+progress, "", uiKey("esc", "back"))
+			return screenView(m.width, m.height, "Doctor", m.selection.Line, "  "+progress, "", uiKey("esc", "back"))
 		}
-		return screenView(m.width, m.height, "Doctor", "", m.list.View(), progress,
+		return screenView(m.width, m.height, "Doctor", m.selection.Line, m.list.View(), progress,
 			uiKey("↑/↓", "select"), uiKey("esc", "back"))
 	}
 	body := m.list.View()
 	if len(m.list.Items()) == 0 {
 		body = "No available EAPI domains."
 	}
-	return screenView(m.width, m.height, "Doctor", "", body, "",
+	return screenView(m.width, m.height, "Doctor", m.selection.Line, body, "",
 		uiKey("↑/↓", "select"), uiKey("r", "check again"), uiKey("esc", "back"))
 }

@@ -26,8 +26,10 @@ var doctorCmd = &cobra.Command{
 			return err
 		}
 		jsonOut, _ := cmd.Flags().GetBool("json")
+		session, _ := config.LoadSession()
+		choice := resolveDomain(session)
 		if !jsonOut && isInteractive() {
-			model := newDoctorPageModel(zlib.KnownDomains(), proxyURL, doctorCurrentDomain(), nil)
+			model := newDoctorPageModel(domainPool(), proxyURL, choice, nil)
 			defer model.stop()
 			result, err := tea.NewProgram(model, tea.WithContext(cmd.Context())).Run()
 			if final, ok := result.(doctorPageModel); ok {
@@ -35,9 +37,9 @@ var doctorCmd = &cobra.Command{
 			}
 			return err
 		}
-		results := checkAvailableDomains(cmd.Context(), zlib.KnownDomains(), proxyURL)
+		results := checkAvailableDomains(cmd.Context(), domainPool(), proxyURL)
 		if jsonOut {
-			if err := printJSON(results); err != nil {
+			if err := printJSONTo(cmd.OutOrStdout(), results); err != nil {
 				return err
 			}
 			return noDomainsError(results)
@@ -46,32 +48,144 @@ var doctorCmd = &cobra.Command{
 			return err
 		}
 
-		current := doctorCurrentDomain()
-		rows := make([][]string, 0, len(results))
-		for _, result := range results {
-			item := doctorDomainItem{check: result, current: result.Domain == current}
-			rows = append(rows, []string{item.Title()})
-		}
-
-		t := table.New().
-			Border(lipgloss.RoundedBorder()).
-			BorderStyle(lipgloss.NewStyle().Foreground(currentTheme.Accent)).
-			Headers("Available domains").
-			Rows(rows...).
-			StyleFunc(func(row, col int) lipgloss.Style {
-				pad := lipgloss.NewStyle().PaddingLeft(1).PaddingRight(1)
-				if row == table.HeaderRow {
-					return pad.Bold(true).Foreground(currentTheme.Accent)
-				}
-				if results[row].Domain == current {
-					return pad.Bold(true).Foreground(currentTheme.Accent)
-				}
-				return pad.Foreground(currentTheme.Title)
-			})
-
-		lipgloss.Fprintln(cmd.OutOrStdout(), t)
+		selection := doctorSelectionFor(choice, results)
+		lipgloss.Fprintln(cmd.OutOrStdout(), lipgloss.NewStyle().Foreground(currentTheme.Title).Render(selection.Line))
+		lipgloss.Fprintln(cmd.OutOrStdout(), doctorTable(selection, results))
 		return nil
 	},
+}
+
+// doctorSelection is the plain-language answer both doctor surfaces carry: the
+// domain a request would use, what decided it, and why every other candidate
+// lost. It is computed from the same resolveDomain a run uses, so the wording
+// and the behaviour cannot drift apart.
+type doctorSelection struct {
+	// Line is the one-line answer, the same on the table and on the page.
+	Line string
+	// Reasons maps each candidate's origin to why it was not chosen.
+	Reasons map[string]zlib.DomainReason
+}
+
+// doctorSelectionFor builds the selection line and the per-candidate reasons.
+// checks are doctor's own probe results, and the chosen domain is the one a run
+// would use: a pin or a remembered pool domain, or the first healthy answer.
+func doctorSelectionFor(choice domainChoice, checks []zlib.DomainCheck) doctorSelection {
+	chosen := choice.Domain
+	if chosen == "" {
+		for _, check := range checks {
+			if domainCheckAvailable(check) {
+				chosen = check.Domain
+				break
+			}
+		}
+	}
+	selection := doctorSelection{Reasons: map[string]zlib.DomainReason{}}
+	if chosen != "" {
+		selection.Reasons[chosen] = zlib.DomainReasonSelected
+	}
+
+	line := "Selection: "
+	if chosen == "" {
+		line += "none · " + doctorModeText(choice, false)
+	} else {
+		line += domainHostName(chosen) + " · " + doctorModeText(choice, choice.Domain != "")
+	}
+	if why := doctorPinText(choice); why != "" {
+		line += " · " + why
+	}
+
+	for _, check := range checks {
+		if check.Domain == chosen {
+			continue
+		}
+		reason := zlib.DomainReasonNotProbed
+		if check.Status != "" {
+			reason = zlib.DomainReasonForCheck(check)
+		}
+		selection.Reasons[check.Domain] = reason
+		// The page lists only usable domains, so an unusable one would vanish
+		// without a word; the line explains it on both surfaces instead.
+		if !domainCheckAvailable(check) {
+			line += " · " + domainHostName(check.Domain) + ": " + string(reason)
+		}
+	}
+	selection.Line = line
+	return selection
+}
+
+// doctorModeText names how the domain was decided. remembered is true when the
+// choice came from what a previous run saved rather than from a probe.
+func doctorModeText(choice domainChoice, remembered bool) string {
+	switch {
+	case choice.Pinned():
+		return "pinned"
+	case !choice.Automatic:
+		return "fixed for this run (" + zlib.EnvDomainAuto + " is off)"
+	case remembered || choice.Remembered:
+		return "automatic (pool), remembered"
+	default:
+		return "automatic (pool), first healthy answer"
+	}
+}
+
+// doctorPinText names the kind of pin and, for an .env file, its path and line,
+// so the release action is one edit away.
+func doctorPinText(choice domainChoice) string {
+	switch choice.Pin {
+	case pinEnv:
+		return "pin: " + zlib.EnvDomain + " in the environment; unset it to let the pool choose"
+	case pinEnvFile:
+		if choice.PinPath == "" {
+			return "pin: " + zlib.EnvDomain + " in an .env file; choose Automatic in `zlib config` to release it"
+		}
+		line := ""
+		if number := dotEnvDomainLine(choice.PinPath); number > 0 {
+			line = fmt.Sprintf(":%d", number)
+		}
+		return "pin: " + zlib.EnvDomain + " in " + choice.PinPath + line + "; choose Automatic in `zlib config` to release it"
+	case pinSession:
+		return "pin: the saved login; choose Automatic in `zlib config` to release it"
+	}
+	return ""
+}
+
+// domainCheckAvailable mirrors doctor's own notion of an available domain.
+func domainCheckAvailable(check zlib.DomainCheck) bool {
+	return len(availableDomains([]zlib.DomainCheck{check})) == 1
+}
+
+// domainHostName is an origin the way a person reads it.
+func domainHostName(origin string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(origin, "/"), "https://"), "http://")
+}
+
+// doctorTable renders the plain table. It takes the selection rather than
+// recomputing it, so the table and the page model cannot disagree.
+func doctorTable(selection doctorSelection, results []zlib.DomainCheck) string {
+	rows := make([][]string, 0, len(results))
+	for _, result := range results {
+		reason := selection.Reasons[result.Domain]
+		if reason == "" {
+			reason = zlib.DomainReasonForCheck(result)
+		}
+		rows = append(rows, []string{domainHostName(result.Domain), string(reason)})
+	}
+	return table.New().
+		Border(lipgloss.RoundedBorder()).
+		BorderStyle(lipgloss.NewStyle().Foreground(currentTheme.Accent)).
+		Headers("Available domains", "Why").
+		Rows(rows...).
+		StyleFunc(func(row, col int) lipgloss.Style {
+			pad := lipgloss.NewStyle().PaddingLeft(1).PaddingRight(1)
+			if row == table.HeaderRow {
+				return pad.Bold(true).Foreground(currentTheme.Accent)
+			}
+			if row < len(results) && selection.Reasons[results[row].Domain] == zlib.DomainReasonSelected {
+				return pad.Bold(true).Foreground(currentTheme.Accent)
+			}
+			return pad.Foreground(currentTheme.Title)
+		}).
+		Render()
 }
 
 // noDomainsError makes doctor fail when nothing is usable, so a script can
@@ -107,7 +221,7 @@ func availableDomains(results []zlib.DomainCheck) []zlib.DomainCheck {
 		if err != nil || finalURL.Host == "" {
 			continue
 		}
-		if _, err := zlib.ParseAllowedDomain(finalURL.Scheme + "://" + finalURL.Host); err != nil {
+		if _, err := parseAllowedDomain(finalURL.Scheme + "://" + finalURL.Host); err != nil {
 			continue
 		}
 		available = append(available, result)

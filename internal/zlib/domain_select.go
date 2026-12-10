@@ -235,7 +235,7 @@ func candidatesFor(pool []string, checks map[int]DomainCheck, chosen int, probed
 			}
 		} else if checks != nil {
 			if check, ok := checks[index]; ok {
-				reason = domainReasonForCheck(check)
+				reason = DomainReasonForCheck(check)
 			}
 		}
 		candidates = append(candidates, DomainCandidate{Domain: domain, Reason: reason})
@@ -250,8 +250,9 @@ func domainCheckUsable(check DomainCheck) bool {
 	return check.Status == DomainStatusHealthy && check.ZLibEAPI
 }
 
-// domainReasonForCheck names a probe result for a report.
-func domainReasonForCheck(check DomainCheck) DomainReason {
+// DomainReasonForCheck names a probe result for a report, so the CLI and the
+// doctor page describe a candidate with the same words the selection uses.
+func DomainReasonForCheck(check DomainCheck) DomainReason {
 	switch check.Status {
 	case DomainStatusHealthy:
 		if check.ZLibEAPI {

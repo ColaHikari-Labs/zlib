@@ -82,6 +82,22 @@ func readDotEnvDomain(path string) (string, bool) {
 	return "", false
 }
 
+// dotEnvDomainLine is the 1-based line of the first ZLIB_DOMAIN assignment, or
+// 0 when the file has none. Naming the line is what lets a message point at the
+// exact text a user has to edit.
+func dotEnvDomainLine(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	for i, line := range strings.Split(string(data), "\n") {
+		if dotEnvDomainRe.MatchString(line) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 // hasDotEnvDomain reports whether any line assigns ZLIB_DOMAIN. The regex
 // anchors at a line start, so it has to run per line rather than on the whole
 // file.

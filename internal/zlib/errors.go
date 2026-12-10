@@ -84,7 +84,7 @@ type DomainPoolExhaustedError struct {
 func (e *DomainPoolExhaustedError) Error() string {
 	reasons := make([]string, 0, len(e.Checks))
 	for _, check := range e.Checks {
-		reasons = append(reasons, check.Domain+": "+string(domainReasonForCheck(check)))
+		reasons = append(reasons, check.Domain+": "+string(DomainReasonForCheck(check)))
 	}
 	message := ErrDomainPoolExhausted.Error() + ": the domain pool is exhausted"
 	if len(reasons) > 0 {

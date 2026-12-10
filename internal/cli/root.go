@@ -133,8 +133,20 @@ func formatCLIError(err error) string {
 		return prefix + " no saved account could download:\n" + safeText(exhausted.Error()) + "\nSign in to another account with `zlib login`, or wait for the daily reset."
 	case errors.Is(err, zlib.ErrDailyLimit):
 		return prefix + " " + safeText(err.Error()) + ". Sign in to another account with `zlib login`, or wait for the daily reset."
+	case errors.Is(err, zlib.ErrDomainRotationStopped):
+		// Rotation stopped before trying the whole pool, so this is not an
+		// exhausted pool: most candidates may still answer. The error already
+		// names the tried and untried counts. Matched before the anti-bot and
+		// network cases because it wraps whichever failure ended the loop.
+		return prefix + " " + safeText(err.Error())
+	case errors.Is(err, zlib.ErrDomainPoolExhausted):
+		// Only a selection or a probe reaches this: every candidate was tried.
+		return prefix + " no domain in the pool answered:\n" + safeText(err.Error())
 	case errors.Is(err, zlib.ErrBotProtection):
-		return prefix + " " + safeText(err.Error()) + ". This mirror is behind DiamWall; run `zlib doctor` and set ZLIB_DOMAIN to a reachable domain."
+		if pin, ok := activePin(); ok {
+			return prefix + " " + safeText(err.Error()) + ". " + pin.describePin() + "."
+		}
+		return prefix + " " + safeText(err.Error()) + ". This mirror is behind DiamWall; run `zlib doctor` to see the selection."
 	}
 	if msg, ok := classifyNetworkError(err); ok {
 		return prefix + " " + msg
@@ -151,8 +163,13 @@ func networkFailure(err error, problem string) string {
 	if host == "" {
 		return problem + ". Please check your connection and try again."
 	}
+	// A pinned domain is the user's own choice: name the pin and the one action
+	// that releases it instead of suggesting a mirror they did not pick.
+	if pin, ok := activePin(); ok && (host == domainHostName(pin.Domain) || strings.HasSuffix(pin.Domain, "://"+host)) {
+		return fmt.Sprintf("%s (%s). %s.", problem, host, pin.describePin())
+	}
 	if _, allowErr := zlib.ParseAllowedDomain("https://" + host); allowErr == nil {
-		return fmt.Sprintf("%s (%s). Check your connection, or run `zlib doctor` to find a reachable domain.", problem, host)
+		return fmt.Sprintf("%s (%s). Check your connection, or run `zlib doctor` to see the selection.", problem, host)
 	}
 	return fmt.Sprintf("%s (%s). Please check your connection and try again.", problem, host)
 }

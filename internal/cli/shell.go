@@ -702,7 +702,8 @@ func (m *shellModel) dispatch(value string) tea.Cmd {
 		}
 		return m.open("config", model)
 	case "doctor":
-		return m.open("doctor", newDoctorPageModel(zlib.KnownDomains(), os.Getenv(zlib.EnvProxy), doctorCurrentDomain(), nil))
+		session, _ := config.LoadSession()
+		return m.open("doctor", newDoctorPageModel(zlib.KnownDomains(), os.Getenv(zlib.EnvProxy), resolveDomain(session), nil))
 	case "kindle":
 		return m.openKindle(arg)
 	case "weread":

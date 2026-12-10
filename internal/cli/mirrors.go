@@ -238,7 +238,7 @@ func addMirrorCommand(ctx context.Context, raw, proxyFlag string, yes, jsonOut b
 		return printJSONTo(out, mirrorResult{Mirror: origin, Added: &added})
 	}
 	lipgloss.Fprintf(out, "%s Trusted %s\n", colorGreen(symbolSuccess), origin)
-	lipgloss.Fprintf(out, "%s Use it with `zlib config network domain`, or `zlib login --domain %s`.\n", colorFaint(symbolInfo), origin)
+	lipgloss.Fprintf(out, "%s The pool may also pick it now that it is trusted; `zlib config network domain` pins it.\n", colorFaint(symbolInfo))
 	return nil
 }
 
@@ -258,7 +258,7 @@ func removeMirrorCommand(raw string, jsonOut bool, out, status io.Writer) error 
 		return err
 	}
 	if current {
-		fmt.Fprintf(status, "%s was your current domain. Choose another with `zlib config network domain` or %s.\n", origin, zlib.EnvDomain)
+		fmt.Fprintf(status, "%s was your current domain; the pool picks another one.\n", origin)
 	}
 	removed := true
 	if jsonOut {

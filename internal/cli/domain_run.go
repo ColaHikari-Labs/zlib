@@ -71,7 +71,9 @@ func (c domainChoice) describePin() string {
 func resolveDomain(session config.Session) domainChoice {
 	choice := domainChoice{Automatic: domainAutoEnabled()}
 
-	if domain := strings.TrimSpace(os.Getenv(zlib.EnvDomain)); domain != "" {
+	// A trailing slash is the same origin: normalize it so a pin compares and
+	// renders like every other domain.
+	if domain := strings.TrimRight(strings.TrimSpace(os.Getenv(zlib.EnvDomain)), "/"); domain != "" {
 		choice.Domain = domain
 		choice.Pin, choice.PinPath = domainPinFor(domain)
 		// A pinned domain is what the user asked for: a failed request must
@@ -201,14 +203,22 @@ func init() {
 	// After the command finishes, remember the domain the run ended on. A
 	// failure to write it is worth a warning, never a failed command: the
 	// request itself already succeeded.
-	// TEMP disabled
-	if false {
-		rootCmd.PersistentPostRun = func(cmd *cobra.Command, args []string) {
-			if err := settleDomainRun(); err != nil {
-				lipgloss.Fprintln(cmd.ErrOrStderr(), colorFaint(symbolInfo)+" "+safeText(err.Error()))
-			}
+	rootCmd.PersistentPostRun = func(cmd *cobra.Command, args []string) {
+		if err := settleDomainRun(); err != nil {
+			lipgloss.Fprintln(cmd.ErrOrStderr(), colorFaint(symbolInfo)+" "+safeText(err.Error()))
 		}
 	}
+}
+
+// activePin is the pin of the run in progress, if it had one. A failure on a
+// pinned domain has to name the pin, because the pool could not have fixed it.
+func activePin() (domainChoice, bool) {
+	domainRunMu.Lock()
+	defer domainRunMu.Unlock()
+	if currentRun == nil || !currentRun.choice.Pinned() {
+		return domainChoice{}, false
+	}
+	return currentRun.choice, true
 }
 
 // beginDomainRun records the client and choice a command just made.
