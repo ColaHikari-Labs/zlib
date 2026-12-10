@@ -268,7 +268,9 @@ func TestNoRotateOnAnAnswerOnlyTheAccountCanFix(t *testing.T) {
 }
 
 func TestNoRotateAfterAPartialDownload(t *testing.T) {
+	var requests atomic.Int32
 	partial := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", "1000")
 		_, _ = w.Write(make([]byte, 10))
@@ -280,6 +282,7 @@ func TestNoRotateAfterAPartialDownload(t *testing.T) {
 	defer partial.Close()
 	second := newEAPIServer(t, eapiAnswer)
 	c := automaticClient(t, partial.URL, []string{partial.URL, second.URL})
+	c.SetCookies(map[string]string{"remix_userid": "1", "remix_userkey": "key"})
 
 	dest := t.TempDir()
 	_, err := c.DownloadWithContext(context.Background(), partial.URL+"/file", dest, nil)
@@ -288,6 +291,11 @@ func TestNoRotateAfterAPartialDownload(t *testing.T) {
 	}
 	if hits := second.hits.Load(); hits != 0 {
 		t.Errorf("second origin hit %d times, want 0: a download never restarts elsewhere", hits)
+	}
+	// The stream broke after bytes reached the caller, so even the same origin
+	// must not be asked again: a restart would duplicate the partial file.
+	if got := requests.Load(); got != 1 {
+		t.Errorf("download origin received %d requests, want 1", got)
 	}
 	if got := c.Domain(); got != partial.URL {
 		t.Errorf("Domain() = %q, want the download origin %q", got, partial.URL)

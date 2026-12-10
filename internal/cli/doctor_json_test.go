@@ -57,9 +57,22 @@ func TestDoctorJSONKeepsTheArrayShape(t *testing.T) {
 		t.Errorf("the selection line leaked into the machine-readable output:\n%s", out)
 	}
 
-	// Array first, so a reader never has to guess between an object and a list.
-	var shape []json.RawMessage
-	if err := json.Unmarshal([]byte(out), &shape); err != nil {
-		t.Fatalf("top-level JSON is not an array: %v", err)
+	// Golden array of objects: the encoder's exact output, so a wrapper object
+	// or a renamed field shows up as a diff rather than a still-parseable blob.
+	golden, err := json.Marshal([]zlib.DomainCheck{{
+		Domain:     origin,
+		Status:     zlib.DomainStatusHealthy,
+		HTTPStatus: results[0].HTTPStatus,
+		FinalURL:   results[0].FinalURL,
+		Detail:     results[0].Detail,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out); got != string(golden) {
+		t.Fatalf("doctor --json output changed shape:\n got %s\nwant %s", got, golden)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(out), "[{") {
+		t.Errorf("top-level JSON is not an array of objects:\n%s", out)
 	}
 }

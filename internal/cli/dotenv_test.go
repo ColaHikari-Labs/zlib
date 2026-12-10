@@ -125,9 +125,6 @@ func TestLoadDotEnvPrefersWorkingDirOverConfigDir(t *testing.T) {
 // which runs before Execute() loads .env, so a .env-configured mirror was
 // silently ignored and every request went to the built-in default domain.
 func TestDotEnvDomainReachesNewClient(t *testing.T) {
-	zlib.SetDefaultDomain("")
-	t.Cleanup(func() { zlib.SetDefaultDomain("") })
-
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".env")
 	if err := os.WriteFile(path, []byte("ZLIB_DOMAIN=https://mirror.invalid\n"), 0600); err != nil {

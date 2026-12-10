@@ -38,37 +38,23 @@ func TestOrderOptionString(t *testing.T) {
 	}
 }
 
-func TestSetDefaultDomain(t *testing.T) {
+func TestCurrentDefaultDomainFallsBackToTheBuiltIn(t *testing.T) {
 	t.Setenv(EnvDomain, "")
-	SetDefaultDomain("")
-	t.Cleanup(func() { SetDefaultDomain("") })
 
-	SetDefaultDomain("https://example.com")
-	if got := CurrentDefaultDomain(); got != "https://example.com" {
-		t.Fatalf("CurrentDefaultDomain() = %q, want %q", got, "https://example.com")
-	}
-
-	SetDefaultDomain("")
 	if got := CurrentDefaultDomain(); got != DefaultDomain {
 		t.Fatalf("CurrentDefaultDomain() = %q, want %q", got, DefaultDomain)
 	}
 }
 
-func TestSetDefaultDomainTrimsTrailingSlash(t *testing.T) {
-	t.Setenv(EnvDomain, "")
-	SetDefaultDomain("")
-	t.Cleanup(func() { SetDefaultDomain("") })
+func TestCurrentDefaultDomainTrimsTrailingSlash(t *testing.T) {
+	t.Setenv(EnvDomain, "https://z-lib.sk/")
 
-	SetDefaultDomain("https://z-lib.sk/")
 	if got := CurrentDefaultDomain(); got != "https://z-lib.sk" {
 		t.Fatalf("CurrentDefaultDomain() = %q, want %q", got, "https://z-lib.sk")
 	}
 }
 
 func TestCurrentDefaultDomainReadsEnvAtCallTime(t *testing.T) {
-	SetDefaultDomain("")
-	t.Cleanup(func() { SetDefaultDomain("") })
-
 	// The CLI loads .env after every package init() has run, so the value must
 	// be picked up here and not snapshotted at init time.
 	t.Setenv(EnvDomain, "https://mirror.invalid/")
@@ -81,21 +67,11 @@ func TestCurrentDefaultDomainReadsEnvAtCallTime(t *testing.T) {
 	}
 }
 
-func TestSetDefaultDomainOutranksEnv(t *testing.T) {
-	SetDefaultDomain("")
-	t.Cleanup(func() { SetDefaultDomain("") })
+func TestCurrentDefaultDomainIgnoresABlankEnv(t *testing.T) {
+	t.Setenv(EnvDomain, "   ")
 
-	t.Setenv(EnvDomain, "https://from-env.invalid")
-	SetDefaultDomain("https://explicit.invalid")
-
-	if got := CurrentDefaultDomain(); got != "https://explicit.invalid" {
-		t.Fatalf("CurrentDefaultDomain() = %q, want %q", got, "https://explicit.invalid")
-	}
-
-	// Clearing the override falls back to the environment, not the built-in default.
-	SetDefaultDomain("")
-	if got := CurrentDefaultDomain(); got != "https://from-env.invalid" {
-		t.Fatalf("CurrentDefaultDomain() = %q, want %q", got, "https://from-env.invalid")
+	if got := CurrentDefaultDomain(); got != DefaultDomain {
+		t.Fatalf("CurrentDefaultDomain() = %q, want the built-in %q", got, DefaultDomain)
 	}
 }
 
