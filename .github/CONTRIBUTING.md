@@ -190,10 +190,12 @@ cause. When govulncheck reports a vulnerability, follow
 errors from govulncheck are not a pass: retry.
 
 CI repeats these checks on pull requests and on `main`. It also runs the tests
-natively on Linux, macOS and Windows, because path handling, file names and
-terminal detection differ between them. Code that touches one of those must be
-correct on all three. Branch on `runtime.GOOS` behind a parameter, as
-`sanitizeFilenameFor` does, so every platform's branch is tested on any OS.
+natively on Linux and Windows, because path handling, file names and terminal
+detection differ between them; macOS hosted runners are unavailable to the
+organization for now, so Darwin is covered there by cross-vet and the release
+cross-compile instead. Code that touches one of those must be correct on all
+three. Branch on `runtime.GOOS` behind a parameter, as `sanitizeFilenameFor`
+does, so every platform's branch is tested on any OS.
 
 The Go jobs (`build`, `vet`, `test`, `govulncheck`) run only when a change can
 affect the Go build or tests. `scripts/ci-changes.mjs` decides: they are skipped

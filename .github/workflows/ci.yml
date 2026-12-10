@@ -132,13 +132,18 @@ jobs:
   # Path handling, file names and terminal detection differ per OS, so the
   # tests run natively on each platform zlib is released for. Linux also runs
   # them with the race detector, instead of a second run in another job.
+  #
+  # macOS is absent for now: this org has no macOS hosted runners. Darwin
+  # stays covered by the `vet` job's cross-vet and GoReleaser's darwin
+  # cross-compile, and the suite runs on Darwin through scripts/check.sh on a
+  # maintainer's machine.
   test:
     needs: changes
     if: needs.changes.outputs.go == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         include:
           - os: ubuntu-latest
             race: -race

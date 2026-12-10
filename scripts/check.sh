@@ -44,8 +44,8 @@ step "script tests"
 node --test scripts/*.test.mjs
 
 # Cross-platform: type-check every release target, including files behind
-# build tags and tests. Tests themselves run natively here and on Linux,
-# macOS and Windows in CI.
+# build tags and tests. Tests run natively here and on Linux and Windows in
+# CI; on macOS this loop and the run below are the Darwin coverage.
 for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
 	step "go vet $target"
 	GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go vet ./... || fail "go vet failed for $target"
