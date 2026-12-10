@@ -1,41 +1,45 @@
-# Proposal
+# Proposal: add-domain-pool-auto-selection
 
 ## Why
 
-Every command talks to one Z-Library domain, resolved once per process from `ZLIB_DOMAIN`, the saved session, or `DefaultDomain` (`internal/zlib/urls.go:26-34`, `internal/zlib/client.go:50`). When that domain stops answering — a DNS failure, a DiamWall challenge, a 5xx — the command fails and the user has to find a working domain by hand and write it into `.env` or pass `zlib login --domain`. The pool of known domains already exists (`internal/zlib/domain_probe.go:65-77`), and `zlib doctor` already measures it, but nothing connects the measurement to the client. The cost is a dead CLI until the user reads an error message and edits a file.
+An earlier revision of this change shipped a pin layer next to automatic selection: `ZLIB_DOMAIN`, `ZLIB_DOMAIN_AUTO`, `zlib login --domain`, a `domain_source` marker in `session.json`, and an Automatic row on the settings domain page. That layer was cut deliberately. Two ways to choose a domain made every failure message, every `zlib doctor` line and every settings row explain which one won, and the pin gave the user a lever that could not fix the failure that matters: a mirror can pass the probe, be chosen, and then fail the download at `/eapi/book/.../file`. Downloads never rotate, so with a pin the user was stuck on that mirror and had to edit a file to escape. Automatic selection always wins now, and the pool learns: a mirror that failed a download is ordered after the ones that have not. The domain is still resolved once per process from `DefaultDomain` and the saved session (`internal/zlib/urls.go:9`, `internal/zlib/client.go:67`, `internal/cli/root.go:54-85`); what goes away is every other way to set it.
 
 ## What Changes
 
-- The domain pool becomes a live resource: when nothing is pinned, the client selects a domain from `KnownDomains()` automatically, preferring the domain that worked last.
-- An `eapiRequest` that fails on transport, anti-bot protection, or a retryable 5xx is retried on the next pool candidate before any response reaches the caller, bounded in attempts and time. Downloads and any response already handed to the caller are never restarted on another domain.
-- An explicit choice pins the domain: real `ZLIB_DOMAIN`, a `ZLIB_DOMAIN` line in `.env`, `zlib login --domain`, and picking a domain in `zlib config network domain` or settings are all respected and never auto-replaced. A pin and a pool choice are distinguished by a `domain_source` field in `session.json`.
-- One action releases a config-dir file pin and a session pin: Automatic on the settings domain page clears the `ZLIB_DOMAIN` line from the config-dir `.env` and records the pool as the chooser. It does not edit a working-directory `.env`; `zlib doctor` names that file and the line to remove.
-- `zlib login` no longer requires `--domain` or `ZLIB_DOMAIN`: with neither, it selects a pool domain. It stops writing `ZLIB_DOMAIN` to `.env`; the domain it used lives in the session.
-- The chosen domain is remembered in `session.json` once per run, never over a pin, and never by rewriting `.env`.
-- `ZLIB_DOMAIN_AUTO=0` turns the behaviour off, restoring one fixed domain per run.
-- `zlib doctor` reports which domain the pool would pick and why the others lost, in a pipe and in a terminal; an empty pool says so, a rotation that stopped early says how many of the pool it tried and which it left, and a pin failure names the pin and what releases it, instead of telling the user to set `ZLIB_DOMAIN` by hand.
-- `SetDefaultDomain` is removed; it has no production caller.
+- Automatic selection is the only way a domain is chosen. `ZLIB_DOMAIN` is no longer read from the environment or either `.env` file, `ZLIB_DOMAIN_AUTO` no longer exists, and `zlib login --domain` and `zlib accounts add --domain` are removed.
+- `DomainSource` is removed from `session.json` and from a saved account. A session or account file that still carries `domain_source` loads and its value is ignored.
+- `resolveClientDomain`, `CurrentDefaultDomain`'s environment read, `EnvDomain`, `EnvDomainAuto`, and the `.env` domain reader and writer are deleted. `DefaultDomain` stays as the fallback for a client built without the CLI.
+- A download that fails after the mirror returned the file URL records a per-host mark in `config.json`. The mark is bounded, stops demoting after 24 hours, and is cleared by a successful download from that host. A demoted mirror stays a candidate and stays selectable; it is only ordered after unmarked candidates and reported with its own reason.
+- The settings domain page stops choosing a domain: no Automatic row, no manual selection. It lists the candidates and their probe health, and `zlib mirrors add` / `remove` stay as the way to change the pool.
+- The client still rotates a failed EAPI request before the caller sees bytes, within the same attempt and time bounds, and still never restarts a download. `zlib doctor` still explains the selection; its wording no longer names a pin.
+- `SetDefaultDomain` and `DefaultEAPIDomain` stay removed; they have no caller.
 
 ## Capabilities
 
 ### New Capabilities
-- `domain-pool`: how the client chooses a Z-Library domain from the known pool, when an explicit choice pins it, when a failed request rotates, and how the choice and its reasons are reported.
+
+- `domain-pool`: how the client chooses a Z-Library domain from the known pool, orders and demotes candidates after failed downloads, rotates a failed request before the caller sees bytes, and reports the choice and its reasons.
 
 ### Modified Capabilities
+
 <!-- None: the project has no specs yet. -->
 
 ## Impact
 
-- `internal/zlib/urls.go` — remove `SetDefaultDomain` and `defaultDomainOverride`; add the `ZLIB_DOMAIN_AUTO` key; `CurrentDefaultDomain` keeps its env-or-default contract for the pinned case.
-- `internal/zlib/domain_select.go` (new) — candidate ranking, remembered-domain-first selection, concurrent probe with a budget, pool-exhausted error.
-- `internal/zlib/client.go` — guard `domain` with a mutex; carry the auto/pin state and the selection reason; `Domain()`/`SetDomain()` stay the public seam.
-- `internal/zlib/eapi.go` — rotation loop inside `eapiRequest`; retryable-failure classification; drop `DefaultEAPIDomain` when the login missing-domain error goes.
-- `internal/zlib/errors.go` — `ErrDomainPoolExhausted` (no candidate reachable) and `ErrDomainRotationStopped` (cap or budget), alongside `ErrNoDomain`.
-- `internal/config/session.go` — `domain_source` (`user` or `pool`), backward compatible.
-- `internal/cli/root.go` — `resolveClientDomain` distinguishes pin from auto; pool-aware error text at `:62` and `:126`, `networkFailure` at `:138-147`.
-- `internal/cli/login.go` — select a domain when none is given; drop `reportPersistedDomain`; `--domain` records a pin.
-- `internal/cli/dotenv.go` — auto selection has no write path; a login no longer writes `ZLIB_DOMAIN`.
-- `internal/cli/doctor.go` — selection line and per-candidate reason.
-- `internal/cli/settings_domains.go`, `internal/cli/settings_store.go`, `internal/cli/mirrors.go` — the Automatic row as the one unpin action, the pinned marker, and mirror wording.
-- `internal/zlib/*_test.go`, `internal/cli/*_test.go` — selection, rotation, pin, persistence, doctor and error-text coverage.
-- `docs/configuration.md`, `docs/troubleshooting.md`, `docs/env.example` — automatic behaviour, pinning, the new key; `site/index.html` if its doctor transcript goes stale.
+- `internal/zlib/urls.go` — delete `EnvDomain`, `EnvDomainAuto` and the environment read in `CurrentDefaultDomain`; keep `DefaultDomain` and `TorDomain`.
+- `internal/zlib/client.go` — remove the automatic/pin mode switch; keep the guarded `domain`; add the demotion lookup the ranker reads.
+- `internal/zlib/domain_select.go` — demoted candidates rank after unmarked ones; remembered-first selection skips a demoted domain; a demoted reason is reported.
+- `internal/zlib/domain_rotate.go` — `rankDomainCandidates` gains the demotion key; rotation itself is unchanged.
+- `internal/zlib/download.go` — record a demotion when a download fails after the file URL; classify a response-body read error as `ErrDownloadFailed`, not as a local write error.
+- `internal/zlib/eapi_book.go` — pass the mirror that minted the file URL to the download's demotion hook.
+- `internal/config/config.go` — `domain_failures` (host → timestamp), bounded and pruned by `UpdateConfig`.
+- `internal/config/session.go`, `internal/config/session_accounts.go` — delete `DomainSource`, its constants and `resolveDomainSource`.
+- `internal/cli/root.go` — delete `resolveClientDomain`, the pin matching in `formatCLIError` and `networkFailure`, and `activePin`.
+- `internal/cli/domain_run.go` — delete the pin types, `resolveDomain`, `domainPinFor`, `domainAutoEnabled`, `loginDomainChoice`, and the pin branches of the run and its settle step.
+- `internal/cli/login.go`, `internal/cli/accounts.go` — remove the `--domain` flag and the `.env` write after login; sign in on the selected domain.
+- `internal/cli/dotenv.go` — delete `persistDotEnvDomain`, `updateDotEnvDomainIfPresent`, `readDotEnvDomain`, `hasDotEnvDomain`, `replaceDotEnvDomain` and `dotEnvDomainLine`. `.env` keeps serving other keys.
+- `internal/cli/settings_domains.go`, `internal/cli/settings_store.go`, `internal/cli/settings_model.go` — the domain page becomes status-only; the Automatic row and `useAutomatic` go.
+- `internal/cli/doctor.go`, `internal/cli/domain.go` — drop the pin text and add the demoted reason.
+- `internal/zlib/*_test.go`, `internal/cli/*_test.go` — replace pin coverage with always-automatic and demotion coverage.
+- `docs/configuration.md`, `docs/troubleshooting.md`, `docs/eapi.md`, `docs/tui.md`, `docs/env.example` — remove every `ZLIB_DOMAIN`, `ZLIB_DOMAIN_AUTO` and `--domain` mention.
+- `site/index.html`, `site/zh/index.html` — remove the manual domain-switch copy and regenerate the Chinese page.
