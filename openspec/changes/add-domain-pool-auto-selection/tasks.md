@@ -57,6 +57,8 @@
 - [ ] 7.15 Update the site: remove the manual domain-switch copy from `site/index.html` (`site/index.html:895`, "It joins the pool now; `zlib config network domain` pins it."), then regenerate the Chinese page; `site/`. Verify: `grep -n 'pins it\|network domain' site/index.html site/zh/index.html` prints nothing and `node scripts/build-zh.mjs` runs clean.
 - [ ] 7.16 Run the full checks after the rework. Verify: `go test ./...`, `go vet ./...`, `scripts/check.sh` and `openspec validate add-domain-pool-auto-selection --strict` all exit 0.
 
+- [ ] 7.17 Settle the run on the error exit as well as the success exit: persist on the error path too, remember the domain that answered the successful attempt rather than the client's live domain, keep `session.json` byte-identical when nothing succeeded, and settle after each command in the shell so a long session learns without exiting; `internal/cli/domain_run.go`, `internal/cli/shell.go`. Verify: a command whose fetch rotated and then errored persists the rotated domain, a run that only failed leaves `session.json` byte-identical, and a shell command settles without the shell exiting.
+
 ## Workflow follow-up
 
 - Review these artifacts with the user before applying the change.

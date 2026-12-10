@@ -31,7 +31,7 @@ An earlier revision of this change shipped a pin layer next to automatic selecti
 - `internal/zlib/domain_select.go` — demoted candidates rank after unmarked ones; remembered-first selection skips a demoted domain; a demoted reason is reported.
 - `internal/zlib/domain_rotate.go` — `rankDomainCandidates` gains the demotion key; rotation itself is unchanged.
 - `internal/zlib/download.go` — record a demotion when a download fails after the file URL; classify a response-body read error as `ErrDownloadFailed`, not as a local write error.
-- `internal/zlib/eapi_book.go` — pass the mirror that minted the file URL to the download's demotion hook.
+- `internal/zlib/eapi_book.go` — no hand-off: a mark is attributed to the client's domain at failure time, which inside one download call is the mirror that minted the file URL, because rotation happens before the link exists.
 - `internal/config/config.go` — `domain_failures` (host → timestamp), bounded and pruned by `UpdateConfig`.
 - `internal/config/session.go`, `internal/config/session_accounts.go` — delete `DomainSource`, its constants and `resolveDomainSource`.
 - `internal/cli/root.go` — delete `resolveClientDomain`, the pin matching in `formatCLIError` and `networkFailure`, and `activePin`.

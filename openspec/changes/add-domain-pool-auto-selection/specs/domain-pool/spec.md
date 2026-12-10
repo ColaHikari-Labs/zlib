@@ -45,7 +45,7 @@ The system SHALL try the remembered domain first, without probing, when it is a 
 
 #### Scenario: Nothing is known yet
 - **WHEN** the session remembers no usable domain
-- **THEN** the pool is probed concurrently and the first candidate that answers as the Z-Library EAPI becomes the domain for the command
+- **THEN** the pool is probed concurrently and the first unmarked candidate that answers as the Z-Library EAPI in pool order becomes the domain for the command, with a marked answer used only when no unmarked candidate answered
 
 #### Scenario: Every candidate fails the probe
 - **WHEN** no pool domain answers as the Z-Library EAPI within the probe timeout
