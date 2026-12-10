@@ -139,6 +139,8 @@ func TestDomainPageShowsEveryResultAndUsesOnlyAvailableRows(t *testing.T) {
 
 func TestDomainPageEnterWhileUncheckedExplains(t *testing.T) {
 	m := domainPage(t)
+	// A page with no domain starts on automatic; the explanation is for a row.
+	m.cursor = 0
 	m, _ = settingsStep(t, m, key("enter"))
 	if m.page != "domain" || !strings.Contains(m.message, "Still checking") {
 		t.Errorf("page %q, message %q", m.page, m.message)
@@ -240,7 +242,7 @@ func TestDomainPageRemoveMirror(t *testing.T) {
 		t.Fatalf("d on a built-in: confirm %q, message %q", m.mirrorConfirm, m.message)
 	}
 
-	m.cursor = 0
+	m.cursor = slices.Index(m.domains, "https://mirror.example")
 	m, _ = settingsStep(t, m, key("d"))
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Remove this mirror?") {
 		t.Fatalf("no remove confirmation:\n%s", view)

@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
@@ -67,8 +66,13 @@ and the reason it won or lost.`,
 // pool is whatever the caller passes.
 func selectConfiguredDomain(ctx context.Context, pool []string) (zlib.DomainSelection, error) {
 	session, _ := config.LoadSession()
-	remembered := resolveClientDomain(os.Getenv(zlib.EnvDomain), session.Domain)
-	return zlib.SelectDomain(ctx, zlib.DomainSelectOptions{Pool: pool, Remembered: remembered})
+	choice := resolveDomain(session)
+	if choice.Pinned() && choice.Domain != "" {
+		// A pin decides the domain, so probing would only describe mirrors the
+		// request will never use.
+		return zlib.DomainSelection{Domain: choice.Domain, Remembered: true}, nil
+	}
+	return zlib.SelectDomain(ctx, zlib.DomainSelectOptions{Pool: pool, Remembered: choice.Domain})
 }
 
 // domainCheckReport is one check in the JSON report. DomainCheck's own ZLibEAPI

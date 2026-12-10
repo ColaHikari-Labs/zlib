@@ -20,7 +20,10 @@ type Account struct {
 	Email   string            `json:"email,omitempty"`
 	Cookies map[string]string `json:"cookies"`
 	Domain  string            `json:"domain"`
-	Mode    string            `json:"mode,omitempty"`
+	// DomainSource is DomainSourceUser or DomainSourcePool for the domain this
+	// account signed in on, so switching to it restores the same policy.
+	DomainSource string `json:"domain_source,omitempty"`
+	Mode         string `json:"mode,omitempty"`
 }
 
 // UserID is the account's stable identity, empty when the cookies lack one.
@@ -39,6 +42,15 @@ func (a Account) DisplayLabel() string {
 	return "account"
 }
 
+// source is the account's domain policy, pool-chosen when the account predates
+// the field.
+func (a Account) source() string {
+	if a.DomainSource == DomainSourceUser {
+		return DomainSourceUser
+	}
+	return DomainSourcePool
+}
+
 // sameAccount reports whether two entries are the same Z-Library sign-in. The
 // id is authoritative; without one (an imported cookie set that lacks it, or a
 // fixture) only an equal label can identify the account.
@@ -52,11 +64,12 @@ func (a Account) sameAccount(b Account) bool {
 // ActiveAccount is the account the top-level session fields hold.
 func (s Session) ActiveAccount() Account {
 	return Account{
-		Label:   strings.TrimSpace(s.Label),
-		Email:   strings.TrimSpace(s.Email),
-		Cookies: s.Cookies,
-		Domain:  s.Domain,
-		Mode:    s.Mode,
+		Label:        strings.TrimSpace(s.Label),
+		Email:        strings.TrimSpace(s.Email),
+		Cookies:      s.Cookies,
+		Domain:       s.Domain,
+		DomainSource: s.DomainSource,
+		Mode:         s.Mode,
 	}
 }
 
@@ -128,6 +141,7 @@ func (s *Session) UpsertAccount(a Account) (Account, error) {
 
 	s.Label, s.Email = a.Label, a.Email
 	s.Cookies, s.Domain, s.Mode = a.Cookies, a.Domain, a.Mode
+	s.DomainSource = a.source()
 	s.Accounts = others
 	return a, nil
 }
@@ -152,6 +166,7 @@ func (s *Session) UseAccount(label string) (Account, error) {
 		}
 		s.Label, s.Email = a.Label, a.Email
 		s.Cookies, s.Domain, s.Mode = a.Cookies, a.Domain, a.Mode
+		s.DomainSource = a.source()
 		s.Accounts = rest
 		return a, nil
 	}

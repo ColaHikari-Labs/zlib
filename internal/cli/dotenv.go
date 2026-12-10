@@ -61,6 +61,72 @@ func globalDotEnvPath() (string, error) {
 	return filepath.Join(home, ".config", "zlib", ".env"), nil
 }
 
+// readDotEnvDomain returns the first ZLIB_DOMAIN assignment in the file and
+// whether it holds a value. It lets a resolver name which file pins the domain.
+func readDotEnvDomain(path string) (string, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !dotEnvDomainRe.MatchString(line) {
+			continue
+		}
+		value := strings.TrimSpace(line[strings.Index(line, "=")+1:])
+		value = strings.TrimSpace(strings.Trim(value, `"'`))
+		if value == "" {
+			return "", false
+		}
+		return value, true
+	}
+	return "", false
+}
+
+// hasDotEnvDomain reports whether any line assigns ZLIB_DOMAIN. The regex
+// anchors at a line start, so it has to run per line rather than on the whole
+// file.
+func hasDotEnvDomain(content string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		if dotEnvDomainRe.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// updateDotEnvDomainIfPresent rewrites the config-dir .env's ZLIB_DOMAIN line
+// when the file already has one, and does nothing at all otherwise. A login
+// must not turn a domain into a pin the user never asked for, so the absent
+// case leaves no file behind.
+func updateDotEnvDomainIfPresent(domain string) (string, bool, error) {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return "", false, nil
+	}
+	path, err := globalDotEnvPath()
+	if err != nil {
+		return "", false, err
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return path, false, nil
+		}
+		return path, false, fmt.Errorf("failed to read %s: %w", path, err)
+	}
+	if !hasDotEnvDomain(string(original)) {
+		return path, false, nil
+	}
+	updated := replaceDotEnvDomain(string(original), domain)
+	if updated == string(original) {
+		return path, false, nil
+	}
+	if err := os.WriteFile(path, []byte(updated), 0600); err != nil {
+		return path, false, fmt.Errorf("failed to write %s: %w", path, err)
+	}
+	return path, true, nil
+}
+
 // persistDotEnvDomain records domain as ZLIB_DOMAIN in the config-dir .env so
 // the commands that follow a login reach the mirror that login actually used.
 //

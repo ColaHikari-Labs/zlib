@@ -1,13 +1,18 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
+	"github.com/heartleo/zlib/internal/config"
 	"github.com/heartleo/zlib/internal/zlib"
 )
 
@@ -29,148 +34,242 @@ func unsetLoginDomain(t *testing.T) {
 	}
 }
 
-func domainGuide(t *testing.T, m shellModel) settingsModel {
+// useTestPool points both the selection pool and the login resolver at one
+// local origin instead of the real mirrors, and lets an http origin stand in
+// for a mirror, since the allowlist only names https hosts.
+func useTestPool(t *testing.T, origins ...string) {
 	t.Helper()
-	page, ok := m.page.(settingsModel)
-	if !ok || m.kind != "config" || page.page != "domain" || !page.loginGuide {
-		t.Fatalf("not the login domain picker: kind %q, page %T, status %q", m.kind, m.page, m.status)
+	originalPool, originalParse := domainPool, parseAllowedDomain
+	allowed := make(map[string]bool, len(origins))
+	for _, origin := range origins {
+		allowed[strings.TrimSuffix(origin, "/")] = true
 	}
-	return page
+	domainPool = func() []string { return append([]string(nil), origins...) }
+	parseAllowedDomain = func(raw string) (string, error) {
+		trimmed := strings.TrimSuffix(strings.TrimSpace(raw), "/")
+		if allowed[trimmed] {
+			return trimmed, nil
+		}
+		return originalParse(raw)
+	}
+	t.Cleanup(func() { domainPool, parseAllowedDomain = originalPool, originalParse })
 }
 
-func TestLoginDomainErrorCanBeTold(t *testing.T) {
-	unsetLoginDomain(t)
-	_, err := resolveLoginDomain("")
-	if !errors.Is(err, errLoginDomainMissing) || !strings.Contains(err.Error(), "pass --domain") {
-		t.Fatalf("err = %v", err)
-	}
-	t.Setenv(zlib.EnvDomain, "https://example.com")
-	if _, err := resolveLoginDomain(""); errors.Is(err, errLoginDomainMissing) {
-		t.Fatalf("a domain that is set but not allowed is not a missing one: %v", err)
-	}
-	if loginDomainMissing() {
-		t.Fatal("a set domain counts as missing")
-	}
+// eapiLoginServer answers the EAPI probe and a password login.
+func eapiLoginServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case eapiProbePath:
+			w.Write([]byte(`{"success":1,"domains":[]}`))
+		case "/eapi/user/login":
+			w.Write([]byte(`{"success":1,"user":{"id":"7","remix_userkey":"key-7"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
 }
 
-// With no domain, /login opens the domain picker first instead of a form whose
-// submit can only fail with "domain is not configured".
-func TestLoginWithoutDomainOpensTheDomainPickerFirst(t *testing.T) {
+func TestLoginWithoutADomainUsesThePool(t *testing.T) {
 	noLoginDomain(t)
-	m := newShellModel()
-	m, _ = shellStep(m, tea.WindowSizeMsg{Width: 100, Height: 30})
-	m.dispatch("/login")
-	domainGuide(t, m)
-	if m.resume != "/login" {
-		t.Errorf("resume = %q, the login would not continue", m.resume)
+	server := eapiLoginServer(t)
+	useTestPool(t, server.URL)
+
+	var out bytes.Buffer
+	account, accepted, err := loginAccount(context.Background(), loginOptions{
+		Email:    "reader@example.com",
+		Password: "secret",
+		Out:      &out,
+		Err:      &out,
+	})
+	if err != nil {
+		t.Fatalf("loginAccount() error = %v", err)
 	}
-	screen := ansi.Strip(m.View().Content)
-	if !strings.Contains(screen, "Choose a domain to log in with") || strings.Contains(screen, "not configured") {
-		t.Errorf("the picker does not explain itself:\n%s", screen)
+	if !accepted {
+		t.Fatal("loginAccount() reported the user backed out")
 	}
-	if !strings.Contains(screen, "use and log in") {
-		t.Errorf("no hint for what Enter does:\n%s", screen)
+	if account.Domain != server.URL {
+		t.Errorf("account domain = %q, want the pool pick %q", account.Domain, server.URL)
+	}
+	if account.DomainSource != config.DomainSourcePool {
+		t.Errorf("account source = %q, want %q", account.DomainSource, config.DomainSourcePool)
+	}
+	if account.Cookies["remix_userkey"] != "key-7" {
+		t.Errorf("cookies = %v, want the login's remix_userkey", account.Cookies)
+	}
+	session, err := config.LoadSession()
+	if err != nil {
+		t.Fatalf("LoadSession() error = %v", err)
+	}
+	if session.DomainSource != config.DomainSourcePool {
+		t.Errorf("session source = %q, want a pool choice", session.DomainSource)
+	}
+	if _, err := os.Stat(os.ExpandEnv("$HOME/.config/zlib/.env")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a pool login must not create a .env: %v", err)
 	}
 }
 
-func TestSignedOutStartupWithoutDomainOpensTheDomainPicker(t *testing.T) {
+func TestLoginWithADomainPinsIt(t *testing.T) {
 	noLoginDomain(t)
-	domainGuide(t, newShellStartupModel())
+	server := eapiLoginServer(t)
+	// The pool would choose a dead origin; naming the good one must win.
+	useTestPool(t, server.URL, "http://127.0.0.1:1")
+
+	var out bytes.Buffer
+	account, accepted, err := loginAccount(context.Background(), loginOptions{
+		Email:    "reader@example.com",
+		Password: "secret",
+		Domain:   server.URL + "/",
+		Out:      &out,
+		Err:      &out,
+	})
+	if err != nil {
+		t.Fatalf("loginAccount() error = %v", err)
+	}
+	if !accepted {
+		t.Fatal("loginAccount() reported the user backed out")
+	}
+	if account.Domain != server.URL {
+		t.Errorf("account domain = %q, want %q", account.Domain, server.URL)
+	}
+	if account.DomainSource != config.DomainSourceUser {
+		t.Errorf("account source = %q, want %q", account.DomainSource, config.DomainSourceUser)
+	}
 }
 
-// Choosing a domain closes the picker and goes straight on to the login form.
-func TestChoosingTheLoginDomainContinuesToTheLoginForm(t *testing.T) {
+func TestLoginImportsCookiesWithoutADomain(t *testing.T) {
 	noLoginDomain(t)
-	m := newShellModel()
-	m.dispatch("/login")
-	page := domainGuide(t, m)
-	domain := page.domains[page.cursor]
-	page.checks = map[string]zlib.DomainCheck{domain: {Status: zlib.DomainStatusHealthy, ZLibEAPI: true, FinalURL: domain}}
-	m.page = page
-	m, cmd := shellStep(m, key("enter"))
-	if cmd == nil {
-		t.Fatal("choosing a domain did not close the picker")
+	server := eapiLoginServer(t)
+	useTestPool(t, server.URL)
+	cookieFile := writeCookieFile(t, cookieFileFor(t, server.URL))
+
+	var out bytes.Buffer
+	account, accepted, err := loginAccount(context.Background(), loginOptions{
+		CookieFile: cookieFile,
+		Label:      "imported",
+		Out:        &out,
+		Err:        &out,
+	})
+	if err != nil {
+		t.Fatalf("loginAccount() error = %v", err)
 	}
-	if loginDomainMissing() {
-		t.Fatal("the chosen domain was not saved for this run")
+	if !accepted {
+		t.Fatal("loginAccount() reported the user backed out")
 	}
-	m, _ = shellStep(m, shellEvent{generation: m.generation, msg: tea.QuitMsg{}})
-	if m.kind != "login" {
-		t.Fatalf("after choosing, kind = %q, want the login form", m.kind)
+	if account.Domain != server.URL || account.DomainSource != config.DomainSourcePool {
+		t.Errorf("account = %q/%q, want the pool origin", account.Domain, account.DomainSource)
+	}
+	if !strings.Contains(out.String(), "Imported") {
+		t.Errorf("output = %q, want the import confirmation", out.String())
 	}
 }
 
-// Leaving the picker without choosing ends the login for now. It must not open
-// the picker again, which would trap the user in it.
-func TestBackingOutOfTheLoginDomainPickerDoesNotLoop(t *testing.T) {
+// cookieFileFor writes a Netscape cookie file authenticating against origin.
+func cookieFileFor(t *testing.T, origin string) string {
+	t.Helper()
+	target, err := url.Parse(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := target.Hostname()
+	var b strings.Builder
+	b.WriteString("# Netscape HTTP Cookie File\n")
+	for _, name := range []string{"remix_userid", "remix_userkey"} {
+		b.WriteString(strings.Join([]string{host, "FALSE", "/", "FALSE", "0", name, "value-" + name}, "\t"))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func TestLoginRewritesAnExistingDomainLine(t *testing.T) {
 	noLoginDomain(t)
-	m := newShellModel()
-	m.dispatch("/login")
-	domainGuide(t, m)
-	m, cmd := shellStep(m, key("esc"))
-	if cmd == nil {
-		t.Fatal("Esc did not close the picker")
+	server := eapiLoginServer(t)
+	useTestPool(t, server.URL)
+	path, err := globalDotEnvPath()
+	if err != nil {
+		t.Fatal(err)
 	}
-	m, _ = shellStep(m, shellEvent{generation: m.generation, msg: tea.QuitMsg{}})
-	if m.kind == "config" || m.kind == "login" || m.page != nil {
-		t.Fatalf("after Esc, kind = %q page %T: the user is sent back into the flow", m.kind, m.page)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(m.status, "No domain chosen") {
-		t.Errorf("status = %q", m.status)
+	original := "# keep this comment\nZLIB_PROXY=http://proxy.example:8080\nZLIB_DOMAIN=https://z-lib.gd\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if _, _, err := loginAccount(context.Background(), loginOptions{
+		Email:    "reader@example.com",
+		Password: "secret",
+		Domain:   server.URL,
+		Out:      &out,
+		Err:      &out,
+	}); err != nil {
+		t.Fatalf("loginAccount() error = %v", err)
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := domainLines(string(content))
+	if len(lines) != 1 {
+		t.Fatalf("ZLIB_DOMAIN lines = %v, want exactly one", lines)
+	}
+	if !strings.Contains(lines[0], server.URL) {
+		t.Errorf("line = %q, want it rewritten to %q (output %q)", lines[0], server.URL, out.String())
+	}
+	if !strings.Contains(string(content), "ZLIB_PROXY=http://proxy.example:8080") {
+		t.Errorf("login dropped an unrelated setting: %s", content)
 	}
 }
 
-// A domain that is configured keeps the old path: straight to the form.
-func TestLoginWithADomainOpensTheFormDirectly(t *testing.T) {
-	isolateShellSession(t)
-	withLoginDomain(t)
-	m := newShellModel()
-	m.dispatch("/login")
-	if m.kind != "login" {
-		t.Fatalf("kind = %q", m.kind)
-	}
-}
-
-// A blank ZLIB_DOMAIN in the environment (docker -e ZLIB_DOMAIN=, or an empty
-// line in a .env) is "not configured" to a login, yet the settings store counts
-// it as an override and keeps it. Choosing a domain in the login picker must
-// still let the login go on.
-func TestChoosingTheLoginDomainBeatsABlankEnvironmentValue(t *testing.T) {
-	isolateShellSession(t)
-	t.Setenv(zlib.EnvDomain, "") // set, but blank
-	if !loginDomainMissing() {
-		t.Fatal("a blank domain should count as missing")
-	}
-	m := newShellModel()
-	m.dispatch("/login")
-	page := domainGuide(t, m)
-	domain := page.domains[page.cursor]
-	page.checks = map[string]zlib.DomainCheck{domain: {Status: zlib.DomainStatusHealthy, ZLibEAPI: true, FinalURL: domain}}
-	m.page = page
-	m, cmd := shellStep(m, key("enter"))
-	if cmd == nil || loginDomainMissing() {
-		t.Fatalf("the chosen domain did not reach the login: closed %v, still missing %v", cmd != nil, loginDomainMissing())
-	}
-	m, _ = shellStep(m, shellEvent{generation: m.generation, msg: tea.QuitMsg{}})
-	if m.kind != "login" {
-		t.Fatalf("after choosing, kind = %q, want the login form", m.kind)
-	}
-}
-
-// If the choice could not be saved, nothing is put in the environment and the
-// user stays on the list.
-func TestFailedLoginDomainSaveStaysOnTheList(t *testing.T) {
+func TestLoginDoesNotCreateADomainLine(t *testing.T) {
 	noLoginDomain(t)
-	m := newShellModel()
-	m.dispatch("/login")
-	page := domainGuide(t, m)
-	domain := page.domains[page.cursor]
-	page.checks = map[string]zlib.DomainCheck{domain: {Status: zlib.DomainStatusHealthy, ZLibEAPI: true, FinalURL: domain}}
-	// A directory where the .env file belongs makes every save fail.
-	page.store.global = t.TempDir()
-	m.page = page
-	m, cmd := shellStep(m, key("enter"))
-	if cmd != nil || !loginDomainMissing() {
-		t.Fatalf("a failed save closed the list (cmd %v) or set a domain (missing %v)", cmd != nil, loginDomainMissing())
+	server := eapiLoginServer(t)
+	useTestPool(t, server.URL)
+	path, err := globalDotEnvPath()
+	if err != nil {
+		t.Fatal(err)
 	}
+	original := "ZLIB_PROXY=http://proxy.example:8080\n"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if _, _, err := loginAccount(context.Background(), loginOptions{
+		Email:    "reader@example.com",
+		Password: "secret",
+		Domain:   server.URL,
+		Out:      &out,
+		Err:      &out,
+	}); err != nil {
+		t.Fatalf("loginAccount() error = %v", err)
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != original {
+		t.Errorf("a login must not pin the domain in .env: got %q, want %q", content, original)
+	}
+}
+
+// domainLines returns the ZLIB_DOMAIN assignments of an .env file.
+func domainLines(content string) []string {
+	var lines []string
+	for _, line := range strings.Split(content, "\n") {
+		if dotEnvDomainRe.MatchString(line) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }

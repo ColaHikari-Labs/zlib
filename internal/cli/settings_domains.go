@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 
@@ -30,6 +29,11 @@ type settingsMirrorCheckMsg struct {
 // settingsStartProbeMsg starts the domain check when the model opens on the
 // domain page (see settingsModel.Init).
 type settingsStartProbeMsg struct{}
+
+// domainAutomaticCursor is the cursor position of the automatic row, which
+// sits above the domain list and releases the domain pin. It is not a domain,
+// so it is never probed, sorted or saved: a cursor below zero means it.
+const domainAutomaticCursor = -1
 
 // domainCandidates lists the user's mirrors, then the built-in domains, plus
 // the current domain when it is trusted but not otherwise listed.
@@ -57,7 +61,8 @@ func (m settingsModel) currentDomain() string {
 }
 
 func (m settingsModel) currentDomainIndex() int {
-	return max(0, slices.Index(m.domains, m.currentDomain()))
+	// An unset domain belongs on the automatic row.
+	return slices.Index(m.domains, m.currentDomain())
 }
 
 func isUserMirror(origin string) bool {
@@ -95,9 +100,10 @@ func (m settingsModel) availabilityRank(domain string) int {
 // mirrors above the built-in domains and the cursor on the same domain.
 func (m *settingsModel) sortDomains() {
 	selected := ""
-	if m.cursor < len(m.domains) {
+	if m.cursor >= 0 && m.cursor < len(m.domains) {
 		selected = m.domains[m.cursor]
 	}
+	rows := m.domains
 	mirrors := zlib.UserMirrors()
 	section := func(d string) int {
 		if slices.Contains(mirrors, d) {
@@ -105,12 +111,15 @@ func (m *settingsModel) sortDomains() {
 		}
 		return 1
 	}
-	slices.SortStableFunc(m.domains, func(a, b string) int {
+	slices.SortStableFunc(rows, func(a, b string) int {
 		if c := section(a) - section(b); c != 0 {
 			return c
 		}
 		return m.availabilityRank(a) - m.availabilityRank(b)
 	})
+	if selected == "" {
+		return
+	}
 	if i := slices.Index(m.domains, selected); i >= 0 {
 		m.cursor = i
 	}
@@ -196,6 +205,21 @@ func (m settingsModel) handleMirrorCheck(msg settingsMirrorCheckMsg) (settingsMo
 	return m, nil
 }
 
+// useAutomatic releases the pin: the config-dir assignment goes away, leaving
+// no line rather than a blank one, and the session records a pool choice so the
+// next run may pick another mirror. A working-directory .env is never written.
+func (m *settingsModel) useAutomatic() {
+	m.key = zlib.EnvDomain
+	if err := markSessionPoolChosen(); err != nil {
+		m.message = "Could not unpin the saved login: " + safeText(err.Error())
+		return
+	}
+	m.save("")
+	if m.message == "Saved" {
+		m.message = "Automatic: the pool picks the domain"
+	}
+}
+
 // updateDomainKeys handles keys for the domain page, the add-mirror form and
 // their confirmations. handled is false for keys the generic list handles.
 func (m settingsModel) updateDomainKeys(msg tea.KeyPressMsg) (settingsModel, tea.Cmd, bool) {
@@ -251,13 +275,15 @@ func (m settingsModel) updateDomainKeys(msg tea.KeyPressMsg) (settingsModel, tea
 		return m, nil, false
 	}
 	switch k {
+	case "up", "k", "shift+tab":
+		// Above the first domain is the automatic row, which the generic list
+		// keys clamp away from.
+		m.cursor = max(domainAutomaticCursor, m.cursor-1)
+		return m, nil, true
+	case "down", "j", "tab":
+		m.cursor = min(max(0, len(m.domains)-1), m.cursor+1)
+		return m, nil, true
 	case "esc":
-		if m.loginGuide {
-			if m.cancel != nil {
-				m.cancel()
-			}
-			return m, tea.Quit, true
-		}
 		return m, nil, false
 	case "r":
 		m.checks = nil
@@ -282,6 +308,10 @@ func (m settingsModel) updateDomainKeys(msg tea.KeyPressMsg) (settingsModel, tea
 		if len(m.domains) == 0 {
 			return m, nil, true
 		}
+		if m.cursor < 0 {
+			m.message = "Automatic is not a mirror; pick a mirror row to remove"
+			return m, nil, true
+		}
 		target := m.domains[m.cursor]
 		if !isUserMirror(target) {
 			m.message = "Built-in domains cannot be removed; only your mirrors can"
@@ -293,6 +323,10 @@ func (m settingsModel) updateDomainKeys(msg tea.KeyPressMsg) (settingsModel, tea
 		return m, nil, true
 	case "enter":
 		if len(m.domains) == 0 {
+			return m, nil, true
+		}
+		if m.cursor < 0 {
+			m.useAutomatic()
 			return m, nil, true
 		}
 		domain := m.domains[m.cursor]
@@ -308,19 +342,6 @@ func (m settingsModel) updateDomainKeys(msg tea.KeyPressMsg) (settingsModel, tea
 		}
 		m.key = zlib.EnvDomain
 		m.save(origin)
-		if m.loginGuide {
-			// A blank ZLIB_DOMAIN in the environment counts as an override to the
-			// settings store, so the save left the process alone, yet a login reads
-			// it as "not configured". The user has just chosen: use the choice.
-			if loginDomainMissing() && m.value(zlib.EnvDomain).Saved == origin {
-				_ = os.Setenv(zlib.EnvDomain, origin)
-			}
-			if !loginDomainMissing() {
-				// Chosen: hand back to the login rather than leave the user on the
-				// network settings page that saving returns to.
-				return m, tea.Quit, true
-			}
-		}
 		return m, nil, true
 	}
 	return m, nil, false
@@ -389,9 +410,6 @@ func (m settingsModel) domainView(w, h int) tea.View {
 		subtitle = "Current: " + bookCell(strings.TrimPrefix(current, "https://")) + " (●)"
 	}
 	title := "Settings / Domains"
-	if m.loginGuide {
-		title, subtitle = "Log in / Choose a domain", "Choose a domain to log in with"
-	}
 	section := lipgloss.NewStyle().Foreground(currentTheme.Accent).Bold(true)
 	muted := lipgloss.NewStyle().Foreground(currentTheme.Muted)
 
@@ -409,7 +427,23 @@ func (m settingsModel) domainView(w, h int) tea.View {
 			mirrorCount++
 		}
 	}
-	lines = append(lines, section.Render("  YOUR MIRRORS"))
+	// The automatic row is the pool: taking it means no pin decides the domain.
+	note := muted.Render("  · the pool picks and remembers")
+	if m.cursor < 0 {
+		selected = len(lines)
+		marker := "  "
+		if current == "" {
+			marker = "● "
+		}
+		lines = append(lines, styledListRow("  "+marker+"Automatic"+note, true, w, currentTheme))
+	} else {
+		marker := "  "
+		if current == "" {
+			marker = lipgloss.NewStyle().Foreground(currentTheme.Success).Render("● ")
+		}
+		lines = append(lines, "  "+lipgloss.NewStyle().Foreground(currentTheme.Accent).Render(marker)+lipgloss.NewStyle().Foreground(currentTheme.Title).Render("Automatic")+note)
+	}
+	lines = append(lines, "", section.Render("  YOUR MIRRORS"))
 	if mirrorCount == 0 {
 		lines = append(lines, muted.Render("  None yet · press a to add a mirror you trust"))
 	}
@@ -465,10 +499,6 @@ func (m settingsModel) domainView(w, h int) tea.View {
 		}
 	}
 	controls := []keys.Binding{uiKey("esc", "back"), uiKey("enter", "use"), uiKey("a", "add mirror"), uiKey("d", "remove"), uiKey("r", "check again")}
-	if m.loginGuide {
-		controls[0] = uiKey("esc", "cancel")
-		controls[1] = uiKey("enter", "use and log in")
-	}
 	v := screenView(w, h, title, subtitle, strings.Join(lines, "\n"), status, controls...)
 	return m.withMirrorConfirm(v, w, h)
 }

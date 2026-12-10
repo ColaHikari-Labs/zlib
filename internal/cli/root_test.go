@@ -48,6 +48,15 @@ func TestFormatCLIErrorKeepsSMTPCause(t *testing.T) {
 func executeRootForTest(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 
+	// cobra creates the default completion command once and keeps the writer it
+	// had at that moment, so a second call in the same process would print into
+	// the first call's buffer. Recreating it keeps every call independent.
+	for _, cmd := range rootCmd.Commands() {
+		if cmd.Name() == "completion" {
+			rootCmd.RemoveCommand(cmd)
+		}
+	}
+
 	var out, errOut bytes.Buffer
 	rootCmd.SetOut(&out)
 	rootCmd.SetErr(&errOut)
@@ -71,7 +80,7 @@ func TestHiddenCompletionCommandGeneratesZshScript(t *testing.T) {
 		t.Fatalf("completion zsh error = %v", err)
 	}
 	if !strings.Contains(out, "#compdef zlib") {
-		t.Fatalf("completion zsh output missing #compdef zlib header")
+		t.Fatalf("completion zsh output missing #compdef zlib header: %q", out)
 	}
 }
 

@@ -489,7 +489,7 @@ func isolateShellSession(t *testing.T) string {
 // instead of the domain picker that a first run gets.
 func withLoginDomain(t *testing.T) {
 	t.Helper()
-	t.Setenv(zlib.EnvDomain, zlib.DefaultEAPIDomain)
+	t.Setenv(zlib.EnvDomain, zlib.DefaultDomain)
 }
 
 func TestShellStartsOnLoginWithoutSession(t *testing.T) {

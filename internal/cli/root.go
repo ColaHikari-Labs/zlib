@@ -2,6 +2,7 @@ package cli
 
 import (
 	"charm.land/lipgloss/v2"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -35,10 +36,10 @@ var versionCmd = &cobra.Command{
 	},
 }
 
-// resolveClientDomain picks the domain an authenticated client should use.
-// ZLIB_DOMAIN is current, explicit user intent, so it outranks the domain
-// session.json cached back when the user logged in. An empty result means the
-// client should keep the default it already resolved.
+// resolveClientDomain answers the one question a caller outside the run
+// machinery asks: which domain would a request use. It follows the same
+// precedence as a run (environment, working-directory .env, saved session) and
+// never probes.
 func resolveClientDomain(envDomain, sessionDomain string) string {
 	if domain := strings.TrimSpace(envDomain); domain != "" {
 		return domain
@@ -56,17 +57,27 @@ func loadSessionClient() (*zlib.Client, error) {
 		return nil, errNotLoggedIn
 	}
 	c := zlib.NewClient()
-	// SetDomain before SetCookies: SetCookies seats the jar against c.domain.
-	domain := resolveClientDomain(os.Getenv(zlib.EnvDomain), session.Domain)
-	if domain == "" {
-		return nil, fmt.Errorf("domain is not configured; use login or config")
-	}
-	allowedDomain, err := zlib.ParseAllowedDomain(domain)
+	choice, err := resolveRunDomain(context.Background(), session)
 	if err != nil {
-		return nil, fmt.Errorf("invalid domain: %w", err)
+		return nil, err
 	}
-	c.SetDomain(allowedDomain)
+	// A pin comes from the user, so it is checked; a pool domain was already
+	// validated when it entered the pool.
+	if choice.Pinned() {
+		allowedDomain, err := parseAllowedDomain(choice.Domain)
+		if err != nil {
+			return nil, fmt.Errorf("invalid domain: %w", err)
+		}
+		choice.Domain = allowedDomain
+	}
+	// SetDomain before SetCookies: SetCookies seats the jar against the domain.
+	c.SetDomain(choice.Domain)
+	// A pinned domain does not rotate; a pool one may, unless the user turned
+	// automatic selection off.
+	c.SetDomainPool(domainPool())
+	c.SetAutomaticDomain(choice.Automatic)
 	c.SetCookies(session.Cookies)
+	beginDomainRun(c, session, choice)
 	if dir, err := os.UserCacheDir(); err == nil {
 		c.SetCoverCacheDir(filepath.Join(dir, "zlib", "covers"))
 	}

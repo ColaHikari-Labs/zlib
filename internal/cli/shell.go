@@ -656,11 +656,6 @@ func (m *shellModel) dispatch(value string) tea.Cmd {
 	switch name {
 	case "login":
 		m.loginForm = nil
-		if loginDomainMissing() {
-			// Typing a password only to be told there is nowhere to send it is
-			// the wrong order: pick the domain first, then come back here.
-			return m.openDomainPage("/login", true)
-		}
 		form := newInlineForm("Log in", "Log in", []formField{{label: "Email", value: rememberedLoginEmail()}, {label: "Password", secret: true}})
 		form.validate = func(fields []formField) error {
 			if err := requiredField("email")(fields[0].value); err != nil {
@@ -781,11 +776,10 @@ func (m *shellModel) startSelectedDownload(shortcut bool) tea.Cmd {
 // switchDomain opens the domain page for a page that hit a connection error.
 // When it closes, completed reruns resume so the user lands back where they
 // were, now talking to the chosen domain.
-func (m *shellModel) switchDomain(resume string) tea.Cmd { return m.openDomainPage(resume, false) }
+func (m *shellModel) switchDomain(resume string) tea.Cmd { return m.openDomainPage(resume) }
 
-// openDomainPage opens the domain page and reruns resume when it closes. With
-// guide set it is the first step of a login that has no domain yet.
-func (m *shellModel) openDomainPage(resume string, guide bool) tea.Cmd {
+// openDomainPage opens the domain page and reruns resume when it closes.
+func (m *shellModel) openDomainPage(resume string) tea.Cmd {
 	store, err := newSettingsStore()
 	if err != nil {
 		m.setError(err.Error())
@@ -798,7 +792,6 @@ func (m *shellModel) openDomainPage(resume string, guide bool) tea.Cmd {
 		m.restore()
 		return nil
 	}
-	model.loginGuide = guide
 	cmd := m.open("config", model)
 	// open saved the failed page as previous. It is flagged switchDomain, so
 	// restoring it later would reopen this page and loop; the resumed command
@@ -818,11 +811,6 @@ func (m *shellModel) completed() tea.Cmd {
 		resume := m.resume
 		m.resume, m.previous = "", nil
 		m.home()
-		if resume == "/login" && loginDomainMissing() {
-			// Backed out without choosing: asking again would trap the user.
-			m.setNotice("No domain chosen. Use /login to pick one.")
-			return nil
-		}
 		return m.dispatch(resume)
 	}
 	switch page := m.page.(type) {
@@ -1118,7 +1106,7 @@ func (m *shellModel) reopenLoginForm(message string) tea.Cmd {
 }
 
 func shellLogin(ctx context.Context, fields []formField) shellText {
-	domain, err := resolveLoginDomain("")
+	domain, source, err := resolveLoginDomain(ctx, "")
 	if err != nil {
 		return shellText{err: err}
 	}
@@ -1135,7 +1123,7 @@ func shellLogin(ctx context.Context, fields []formField) shellText {
 	if err = ctx.Err(); err != nil {
 		return shellText{err: err}
 	}
-	_, err = saveAccount(config.Account{Email: fields[0].value, Cookies: c.Cookies(), Domain: c.Domain(), Mode: string(zlib.ClientModeEAPI)})
+	_, err = saveAccount(config.Account{Email: fields[0].value, Cookies: c.Cookies(), Domain: c.Domain(), DomainSource: source, Mode: string(zlib.ClientModeEAPI)})
 	if err == nil {
 		_ = rememberLoginEmail(fields[0].value)
 	}

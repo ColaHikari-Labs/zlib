@@ -14,8 +14,6 @@ import (
 )
 
 const (
-	DefaultEAPIDomain = "https://z-lib.gd"
-
 	eapiLoginPath  = "/eapi/user/login"
 	eapiSearchPath = "/eapi/book/search"
 )

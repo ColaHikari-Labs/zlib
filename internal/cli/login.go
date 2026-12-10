@@ -75,26 +75,11 @@ func loginAccount(ctx context.Context, opts loginOptions) (config.Account, bool,
 	}
 	out, errOut := opts.Out, opts.Err
 
-	domain, err := resolveLoginDomain(opts.Domain)
-	if errors.Is(err, errLoginDomainMissing) && isInteractive() {
-		// First run: let the user pick a domain, then log in with it.
-		store, serr := newSettingsStore()
-		if serr != nil {
-			return config.Account{}, false, serr
-		}
-		picker, serr := newSettingsModel(ctx, store, "domain")
-		if serr != nil {
-			return config.Account{}, false, serr
-		}
-		picker.loginGuide = true
-		if serr := runSettingsTUI(picker, ""); serr != nil {
-			return config.Account{}, false, serr
-		}
-		if loginDomainMissing() {
-			return config.Account{}, false, nil // backed out, as from the login form
-		}
-		domain, err = resolveLoginDomain("")
-	}
+	// --domain is the user's own choice and outranks everything, so it is what
+	// the session records as pinned. Without it the pool decides, and the login
+	// keeps working when the mirror the user used last stops answering.
+	explicitDomain := strings.TrimSpace(opts.Domain) != ""
+	domain, source, err := resolveLoginDomain(ctx, opts.Domain)
 	if err != nil {
 		return config.Account{}, false, err
 	}
@@ -111,12 +96,12 @@ func loginAccount(ctx context.Context, opts loginOptions) (config.Account, bool,
 			lipgloss.Fprintf(out, "%s %s redirects to %s; logging in there.\n", colorCyan(symbolInfo), domain, resolved)
 			domain = resolved
 		}
-		account, count, err := importCookieSession(opts.CookieFile, domain, opts.Label, time.Now(), mode)
+		account, count, err := importCookieSession(opts.CookieFile, domain, opts.Label, source, time.Now())
 		if err != nil {
 			return config.Account{}, false, fmt.Errorf("failed to import cookies: %w", err)
 		}
 		lipgloss.Fprintf(out, "%s Imported %d cookies.\n", colorGreen(symbolSuccess), count)
-		reportPersistedDomain(out, errOut, domain)
+		recordExplicitDomainPin(out, errOut, domain, explicitDomain)
 		return account, true, nil
 	}
 	// Decide whether to prompt from the flags, before the remembered email is
@@ -159,11 +144,12 @@ func loginAccount(ctx context.Context, opts loginOptions) (config.Account, bool,
 	}
 
 	account, err := saveAccount(config.Account{
-		Label:   opts.Label,
-		Email:   email,
-		Cookies: c.Cookies(),
-		Domain:  c.Domain(),
-		Mode:    mode,
+		Label:        opts.Label,
+		Email:        email,
+		Cookies:      c.Cookies(),
+		Domain:       c.Domain(),
+		DomainSource: source,
+		Mode:         mode,
 	})
 	if err != nil {
 		return config.Account{}, false, err
@@ -173,15 +159,20 @@ func loginAccount(ctx context.Context, opts loginOptions) (config.Account, bool,
 	}
 
 	lipgloss.Fprintf(out, "%s Logged in successfully.\n", colorGreen(symbolSuccess))
-	reportPersistedDomain(out, errOut, c.Domain())
+	recordExplicitDomainPin(out, errOut, c.Domain(), explicitDomain)
 	return account, true, nil
 }
 
-// reportPersistedDomain records the domain a login just used as ZLIB_DOMAIN in
-// the config-dir .env and says so. A failure here is reported but not fatal:
-// the login itself succeeded and the session already carries the domain.
-func reportPersistedDomain(stdout, stderr io.Writer, domain string) {
-	path, changed, err := persistDotEnvDomain(domain)
+// recordExplicitDomainPin rewrites an existing ZLIB_DOMAIN line in the
+// config-dir .env after `zlib login --domain`, so later commands reach the
+// mirror the login used. It never creates the line: the session already
+// records the choice, and a login must not pin a user who never asked for one.
+// A failure here is reported but not fatal.
+func recordExplicitDomainPin(stdout, stderr io.Writer, domain string, explicit bool) {
+	if !explicit {
+		return
+	}
+	path, changed, err := updateDotEnvDomainIfPresent(domain)
 	if err != nil {
 		lipgloss.Fprintf(stderr, "Could not record %s: %v\n", zlib.EnvDomain, err)
 		return
@@ -219,42 +210,41 @@ func resolveEAPIDomain(ctx context.Context, domain string) (string, error) {
 	}
 	// The probe left the requested host, so the adopted origin has to clear the
 	// allowlist on its own. resolveLoginDomain only vetted what the user typed.
-	resolved, err := zlib.ParseAllowedDomain(finalURL.Scheme + "://" + finalURL.Host)
+	resolved, err := parseAllowedDomain(finalURL.Scheme + "://" + finalURL.Host)
 	if err != nil {
 		return "", fmt.Errorf("%s redirects to %s, which is not an allowed Z-Library domain: %w", domain, finalURL.Host, err)
 	}
 	return resolved, nil
 }
 
-func resolveLoginDomain(flagDomain string) (string, error) {
+// resolveLoginDomain picks the domain a sign-in uses and says who chose it:
+// the --domain flag or ZLIB_DOMAIN pins it to the user, and otherwise the same
+// automatic selection a command uses decides, so a first run needs no domain at
+// all.
+func resolveLoginDomain(ctx context.Context, flagDomain string) (string, string, error) {
 	if domain := strings.TrimSpace(flagDomain); domain != "" {
-		allowed, err := zlib.ParseAllowedDomain(domain)
+		allowed, err := parseAllowedDomain(domain)
 		if err != nil {
-			return "", fmt.Errorf("EAPI requires an allowed Z-Library domain: %w", err)
+			return "", "", fmt.Errorf("EAPI requires an allowed Z-Library domain: %w", err)
 		}
-		return allowed, err
+		return allowed, config.DomainSourceUser, nil
 	}
-
 	if domain := strings.TrimSpace(os.Getenv(zlib.EnvDomain)); domain != "" {
-		allowed, err := zlib.ParseAllowedDomain(domain)
+		allowed, err := parseAllowedDomain(domain)
 		if err != nil {
-			return "", fmt.Errorf("EAPI requires an allowed Z-Library domain in %s: %w", zlib.EnvDomain, err)
+			return "", "", fmt.Errorf("EAPI requires an allowed Z-Library domain in %s: %w", zlib.EnvDomain, err)
 		}
-		return allowed, err
+		return allowed, config.DomainSourceUser, nil
 	}
 
-	example := zlib.DefaultEAPIDomain
-	return "", fmt.Errorf("%w: pass --domain %s or set %s=%s (for example in ~/.config/zlib/.env)", errLoginDomainMissing, example, zlib.EnvDomain, example)
-}
-
-// errLoginDomainMissing means neither --domain nor ZLIB_DOMAIN names a domain.
-// The terminal pages catch it and open the domain picker instead of showing it.
-var errLoginDomainMissing = errors.New("domain is not configured")
-
-// loginDomainMissing reports whether a login would stop for want of a domain.
-func loginDomainMissing() bool {
-	_, err := resolveLoginDomain("")
-	return errors.Is(err, errLoginDomainMissing)
+	// The pool is already origins: built-in suffixes or mirrors the user
+	// trusted, both normalized when they were added. Trusting it here is what
+	// lets a pool pick survive a mirror the allowlist no longer names.
+	selection, err := zlib.SelectDomain(ctx, zlib.DomainSelectOptions{Pool: domainPool()})
+	if err != nil {
+		return "", "", err
+	}
+	return selection.Domain, config.DomainSourcePool, nil
 }
 
 // rememberedLoginEmail returns the most recently successful login email. It

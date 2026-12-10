@@ -126,7 +126,9 @@ func cookieDomainMatches(targetHost, cookieDomain string, includeSubdomains bool
 	return includeSubdomains && strings.HasSuffix(targetHost, "."+cookieDomain)
 }
 
-func importCookieSession(cookieFile, domain, label string, now time.Time, modes ...string) (config.Account, int, error) {
+// source is what the session records about the domain: user when --domain or
+// ZLIB_DOMAIN named it, pool when automatic selection picked it.
+func importCookieSession(cookieFile, domain, label, source string, now time.Time) (config.Account, int, error) {
 	path, err := expandTilde(cookieFile)
 	if err != nil {
 		return config.Account{}, 0, err
@@ -134,7 +136,7 @@ func importCookieSession(cookieFile, domain, label string, now time.Time, modes 
 	if strings.TrimSpace(domain) == "" {
 		return config.Account{}, 0, fmt.Errorf("cookie domain is not configured")
 	}
-	domain, err = zlib.ParseAllowedDomain(domain)
+	domain, err = parseAllowedDomain(domain)
 	if err != nil {
 		return config.Account{}, 0, err
 	}
@@ -155,11 +157,13 @@ func importCookieSession(cookieFile, domain, label string, now time.Time, modes 
 		}
 	}
 
-	mode := ""
-	if len(modes) > 0 {
-		mode = modes[0]
-	}
-	account, err := saveAccount(config.Account{Label: label, Cookies: cookies, Domain: domain, Mode: mode})
+	account, err := saveAccount(config.Account{
+		Label:        label,
+		Cookies:      cookies,
+		Domain:       domain,
+		DomainSource: source,
+		Mode:         string(zlib.ClientModeEAPI),
+	})
 	if err != nil {
 		return config.Account{}, 0, fmt.Errorf("save imported session: %w", err)
 	}

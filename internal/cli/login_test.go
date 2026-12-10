@@ -18,18 +18,18 @@ func TestResolveLoginDomain(t *testing.T) {
 		flagDomain string
 		domainEnv  string
 		want       string
+		wantSource string
 		wantErr    string
 	}{
-		{name: "explicit domain", flagDomain: "https://z-lib.gl/", domainEnv: "https://z-lib.sk", want: "https://z-lib.gl"},
-		{name: "environment domain", domainEnv: "https://z-lib.gd", want: "https://z-lib.gd"},
-		{name: "missing domain", wantErr: zlib.EnvDomain},
+		{name: "explicit domain", flagDomain: "https://z-lib.gl/", domainEnv: "https://z-lib.sk", want: "https://z-lib.gl", wantSource: config.DomainSourceUser},
+		{name: "environment domain", domainEnv: "https://z-lib.gd", want: "https://z-lib.gd", wantSource: config.DomainSourceUser},
 		{name: "invalid domain", domainEnv: "https://untrusted.example", wantErr: "EAPI requires"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(zlib.EnvDomain, tt.domainEnv)
-			got, err := resolveLoginDomain(tt.flagDomain)
+			got, source, err := resolveLoginDomain(context.Background(), tt.flagDomain)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("resolveLoginDomain() error = %v, want mention of %s", err, tt.wantErr)
@@ -41,6 +41,9 @@ func TestResolveLoginDomain(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("resolveLoginDomain() = %q, want %q", got, tt.want)
+			}
+			if source != tt.wantSource {
+				t.Errorf("resolveLoginDomain() source = %q, want %q", source, tt.wantSource)
 			}
 		})
 	}

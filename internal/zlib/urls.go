@@ -9,6 +9,9 @@ const (
 	DefaultDomain = "https://z-lib.gd"
 	TorDomain     = "http://bookszlibb74ugqojhzhg2a63w5i2atv5bqarulgczawnbmsb6s6qead.onion"
 	EnvDomain     = "ZLIB_DOMAIN"
+	// EnvDomainAuto turns automatic domain selection off when it is set to a
+	// false value; unset or true leaves it on.
+	EnvDomainAuto = "ZLIB_DOMAIN_AUTO"
 	EnvProxy      = "ZLIB_PROXY"
 	EnvRetries    = "ZLIB_DOWNLOAD_RETRIES"
 )
