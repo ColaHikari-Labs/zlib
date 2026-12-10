@@ -38,6 +38,23 @@ func TestMCPErrorsRedactURLPathsAndCredentials(t *testing.T) {
 	}
 }
 
+func TestMCPBlockedDomainErrorPointsAtThePool(t *testing.T) {
+	err := &zlib.BotProtectionError{StatusCode: 517, URL: "https://mirror.example/eapi/book/42?token=signed-fixture"}
+	got := formatMCPErrorText(err)
+	if strings.Contains(strings.ToLower(got), "set zlib_domain") {
+		t.Errorf("error teaches the manual switch: %q", got)
+	}
+	if !strings.Contains(got, "check_domains") && !strings.Contains(got, "zlib doctor") {
+		t.Errorf("error names neither check_domains nor zlib doctor: %q", got)
+	}
+	if !strings.Contains(got, "pool") {
+		t.Errorf("error does not name the pool: %q", got)
+	}
+	if !strings.Contains(got, "DiamWall") {
+		t.Errorf("error dropped the DiamWall context: %q", got)
+	}
+}
+
 func TestMCPCheckDomainsRejectsAgentProxy(t *testing.T) {
 	withDemoMCPFixtures(t)
 	var probes []string

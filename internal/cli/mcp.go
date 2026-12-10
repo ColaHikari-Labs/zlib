@@ -978,7 +978,7 @@ func formatMCPErrorText(err error) string {
 	case wereadErrorHint(err, wereadLoginAgent) != "":
 		return redactURLs(safeText(err.Error())) + ". " + wereadErrorHint(err, wereadLoginAgent)
 	case errors.Is(err, zlib.ErrBotProtection):
-		return redactURLs(safeText(err.Error())) + ". This mirror is behind DiamWall; call `check_domains` (or run `zlib doctor`) and set ZLIB_DOMAIN to a reachable domain."
+		return redactURLs(safeText(err.Error())) + ". This mirror is behind DiamWall; call `check_domains` (or run `zlib doctor`) so the pool can use a domain that answers."
 	}
 	if !errors.Is(err, zlib.ErrSMTPSend) {
 		if msg, ok := classifyNetworkError(err); ok {
