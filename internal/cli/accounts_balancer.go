@@ -63,7 +63,7 @@ func (s oneAccount) Start(ctx context.Context, ref string) (downloadAttempt, err
 		return nil, err
 	}
 	// The client may rotate while the download runs; recording it here is
-	// enough because the settle reads its domain when the command ends.
+	// enough because the settle saves the domain that answered by the end.
 	beginAccountDomainRun(s.client, s.account)
 	return singleAttempt{client: s.client, book: book}, nil
 }

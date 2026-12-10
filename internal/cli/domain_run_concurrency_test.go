@@ -20,10 +20,9 @@ func TestConcurrentScopesSettleTheirOwnRun(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	const (
-		newA = "https://new-a.example"
-		newB = "https://new-b.example"
-	)
+	var hitsA, hitsB int
+	serverA := countingServer(t, &hitsA)
+	serverB := countingServer(t, &hitsB)
 	for round := 0; round < 20; round++ {
 		if err := config.SaveSession(config.Session{
 			Label:   "a",
@@ -42,10 +41,21 @@ func TestConcurrentScopesSettleTheirOwnRun(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// Each client answers a real request on its own origin. Settling saves
+		// the origin that answered, not the one the client was set to, so the
+		// test has to make the request the run would make.
 		a := zlib.NewClient()
-		a.SetDomain(newA)
+		a.SetDomain(serverA.URL)
+		a.SetCookies(map[string]string{"remix_userid": "1", "remix_userkey": "a"})
+		if _, err := a.MostPopularBooks(); err != nil {
+			t.Fatalf("round %d: a.MostPopularBooks() error = %v", round, err)
+		}
 		b := zlib.NewClient()
-		b.SetDomain(newB)
+		b.SetDomain(serverB.URL)
+		b.SetCookies(map[string]string{"remix_userid": "2", "remix_userkey": "b"})
+		if _, err := b.MostPopularBooks(); err != nil {
+			t.Fatalf("round %d: b.MostPopularBooks() error = %v", round, err)
+		}
 
 		ctxA, scopeA := withDomainScope(context.Background())
 		trackDomainRun(ctxA, a)
@@ -74,11 +84,11 @@ func TestConcurrentScopesSettleTheirOwnRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if stored.Domain != newA {
-			t.Fatalf("round %d: active domain = %q, want %q", round, stored.Domain, newA)
+		if stored.Domain != serverA.URL {
+			t.Fatalf("round %d: active domain = %q, want %q", round, stored.Domain, serverA.URL)
 		}
-		if len(stored.Accounts) != 1 || stored.Accounts[0].Domain != newB {
-			t.Fatalf("round %d: account b = %+v, want domain %q", round, stored.Accounts, newB)
+		if len(stored.Accounts) != 1 || stored.Accounts[0].Domain != serverB.URL {
+			t.Fatalf("round %d: account b = %+v, want domain %q", round, stored.Accounts, serverB.URL)
 		}
 	}
 }

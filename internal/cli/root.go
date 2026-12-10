@@ -64,10 +64,14 @@ func loadSessionClient() (*zlib.Client, error) {
 	return c, nil
 }
 
+// exitProcess is a variable so a test can run Execute's error path without
+// ending the test process.
+var exitProcess = os.Exit
+
 func Execute() {
 	if err := loadDotEnv(); err != nil {
 		lipgloss.Fprintln(os.Stderr, formatCLIError(err))
-		os.Exit(1)
+		exitProcess(1)
 	}
 	// A bad mirror entry must not lock the user out of every command: the
 	// valid mirrors still apply, and only the warning reaches stderr.
@@ -77,11 +81,17 @@ func Execute() {
 	resolveTheme()
 	markUsageErrors(rootCmd)
 	if err := rootCmd.Execute(); err != nil {
+		// Cobra skips the post-run hook when RunE fails, so a command that
+		// rotated onto a working domain and then failed would leave the dead
+		// one saved. Settle before exiting, whichever status the run has.
+		// settleClientDomain forgets a run it settled, so this cannot write
+		// a domain the success path already saved.
+		_ = settleDomainRun()
 		if isUnknownCommandError(err) {
 			err = &usageError{err}
 		}
 		lipgloss.Fprintln(os.Stderr, formatCLIError(err))
-		os.Exit(exitCode(err))
+		exitProcess(exitCode(err))
 	}
 }
 

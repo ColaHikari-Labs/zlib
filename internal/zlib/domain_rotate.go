@@ -186,6 +186,28 @@ func (c *Client) rotationCandidates() []string {
 	return append([]string{current}, ranked...)
 }
 
+// markDomainAnswered records the origin that served a successful attempt.
+// Settling a run reads it instead of the current domain, which a failed
+// attempt may have moved to a candidate that never answered.
+func (c *Client) markDomainAnswered(domain string) {
+	domain = normalizeDomain(domain)
+	if domain == "" {
+		return
+	}
+	c.domainMu.Lock()
+	c.answered = domain
+	c.domainMu.Unlock()
+}
+
+// AnsweredDomain is the origin that last served a successful request for this
+// client, empty when none has. A settle remembers it, so a rotation that
+// answered is saved and a run that only failed writes nothing.
+func (c *Client) AnsweredDomain() string {
+	c.domainMu.RLock()
+	defer c.domainMu.RUnlock()
+	return c.answered
+}
+
 // markDomainFailed records a domain that failed for a reason another domain
 // could fix, so no later request in this run spends an attempt on it first.
 func (c *Client) markDomainFailed(domain string) {
@@ -276,6 +298,9 @@ func (c *Client) rotate(ctx context.Context, candidates []string, attempt func(c
 		cancel()
 		tried++
 		if outcome.Err == nil {
+			// Remember the origin that answered, not the one the client sits
+			// on: a later failed attempt moves the client off this domain.
+			c.markDomainAnswered(domain)
 			return outcome.Body, nil
 		}
 		last = outcome

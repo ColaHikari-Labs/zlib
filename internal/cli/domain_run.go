@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -115,7 +116,7 @@ func resolveRunDomain(ctx context.Context, session config.Session) (runDomain, e
 }
 
 // domainRun remembers what a command chose, so the run can save the domain it
-// ended on exactly once.
+// answered on exactly once.
 type domainRun struct {
 	client  *zlib.Client
 	session config.Session
@@ -124,6 +125,9 @@ type domainRun struct {
 	// client. A download run started from an account pool settles into that
 	// account's own Domain instead of the top-level one.
 	account string
+	// seq is the order the run began, so the exit drain settles the oldest
+	// first and the last command's answer is the one left saved.
+	seq uint64
 }
 
 // parseAllowedDomain validates a domain the user named, through a mirror entry
@@ -153,6 +157,8 @@ var (
 	// Keying by client is what lets a request settle exactly its own rotation
 	// while another request is still running.
 	pendingRuns = map[*zlib.Client]*domainRun{}
+	// domainRunSeq numbers the runs in the order they began.
+	domainRunSeq uint64
 )
 
 // domainRuns is the set of clients one command, tool call or server request
@@ -214,20 +220,22 @@ func init() {
 func beginDomainRun(client *zlib.Client, session config.Session, choice runDomain) {
 	domainRunsMu.Lock()
 	defer domainRunsMu.Unlock()
-	pendingRuns[client] = &domainRun{client: client, session: session, choice: choice}
+	domainRunSeq++
+	pendingRuns[client] = &domainRun{client: client, session: session, choice: choice, seq: domainRunSeq}
 }
 
 // beginAccountDomainRun records the client that served an account download.
-// The domain it ends on belongs to that saved account, which is what the next
-// run's account pool reads.
+// The domain that answered for it belongs to that saved account, which is what
+// the next run's account pool reads.
 func beginAccountDomainRun(client *zlib.Client, account config.Account) {
 	domainRunsMu.Lock()
 	defer domainRunsMu.Unlock()
-	pendingRuns[client] = &domainRun{client: client, account: accountKey(account)}
+	domainRunSeq++
+	pendingRuns[client] = &domainRun{client: client, account: accountKey(account), seq: domainRunSeq}
 }
 
-// settleClientDomain saves the domain one client ended on and takes its run,
-// so exactly the request that owns that client writes it.
+// settleClientDomain saves the domain one client answered on and takes its
+// run, so exactly the request that owns that client writes it.
 func settleClientDomain(client *zlib.Client) error {
 	domainRunsMu.Lock()
 	run := pendingRuns[client]
@@ -240,7 +248,9 @@ func settleClientDomain(client *zlib.Client) error {
 }
 
 // settleDomainRun settles every run still pending, which is what a CLI command
-// does when it ends. A server request settles its own scope instead.
+// does when it ends. A server request settles its own scope instead. Runs
+// settle in the order they began, so a later command's answer wins over an
+// earlier one's and the drain no longer depends on map order.
 func settleDomainRun() error {
 	domainRunsMu.Lock()
 	runs := make([]*domainRun, 0, len(pendingRuns))
@@ -249,6 +259,7 @@ func settleDomainRun() error {
 		delete(pendingRuns, client)
 	}
 	domainRunsMu.Unlock()
+	sort.Slice(runs, func(i, j int) bool { return runs[i].seq < runs[j].seq })
 	var first error
 	for _, run := range runs {
 		if err := run.settle(); err != nil && first == nil {
@@ -258,13 +269,14 @@ func settleDomainRun() error {
 	return first
 }
 
-// settle saves the domain the run ended on, so the next run starts there
-// instead of probing. Rotation may have moved it to another mirror.
+// settle saves the domain the run answered on, so the next run starts there
+// instead of probing. A run that only failed has no answer to save: writing
+// the client's current domain would remember a candidate that never served it.
 func (run *domainRun) settle() error {
 	if run == nil || run.client == nil {
 		return nil
 	}
-	final := run.client.Domain()
+	final := run.client.AnsweredDomain()
 	if final == "" {
 		return nil
 	}

@@ -225,8 +225,24 @@ func TestSettleDomainRunLeavesAnUnchangedSessionAlone(t *testing.T) {
 	t.Cleanup(func() { saveSessionForDomain = original })
 
 	beginDomainRun(c, saved, runDomain{Domain: working.URL, Remembered: true})
+	// The run answers on the domain it started on, so the settle sees an
+	// answered origin and still has to leave the file byte for byte alone.
+	if _, err := c.MostPopularBooks(); err != nil {
+		t.Fatalf("MostPopularBooks() error = %v", err)
+	}
+	before, err := os.ReadFile(config.SessionPath())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := settleDomainRun(); err != nil {
 		t.Fatalf("settleDomainRun() error = %v", err)
+	}
+	after, err := os.ReadFile(config.SessionPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Errorf("session.json changed for an unchanged domain:\nbefore %s\nafter  %s", before, after)
 	}
 	if calls != 0 {
 		t.Errorf("SaveSession called %d times, want 0 for an unchanged domain", calls)

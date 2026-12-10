@@ -22,9 +22,14 @@ const (
 
 type Client struct {
 	httpClient *http.Client
-	// domainMu guards domain, which rotation moves under concurrent requests.
+	// domainMu guards domain and answered, which rotation moves under
+	// concurrent requests.
 	domainMu sync.RWMutex
 	domain   string
+	// answered is the origin that last served a successful request, empty
+	// until one does. A settle saves it, so a run that only failed cannot
+	// overwrite the saved domain with a candidate that never answered.
+	answered string
 	// domainsMu guards the rotation state below.
 	domainsMu sync.Mutex
 	// domainPool is the ordered candidate list rotation may use.

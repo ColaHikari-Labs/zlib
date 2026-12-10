@@ -624,10 +624,20 @@ func (m shellModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// settleDomains remembers the domain the last shell command answered on, as
+// each command ends rather than only when the shell exits. A session that runs
+// for a long time learns as it goes, and a kill loses nothing already settled.
+func (m *shellModel) settleDomains() {
+	if err := settleDomainRun(); err != nil {
+		m.setNotice(err.Error())
+	}
+}
+
 func (m *shellModel) dispatch(value string) tea.Cmd {
 	if value == "" {
 		return nil
 	}
+	m.settleDomains()
 	name, arg := "search", value
 	if strings.HasPrefix(value, "/") {
 		name, arg, _ = strings.Cut(strings.TrimPrefix(value, "/"), " ")
@@ -803,6 +813,7 @@ func (m *shellModel) openDomainPage(resume string) tea.Cmd {
 }
 
 func (m *shellModel) completed() tea.Cmd {
+	m.settleDomains()
 	if page, ok := m.page.(domainSwitcher); ok {
 		if resume, wanted := page.domainSwitchRequest(); wanted {
 			return m.switchDomain(resume)
