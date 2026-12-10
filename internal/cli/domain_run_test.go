@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -255,5 +256,51 @@ func TestRecordDomainFailureWritesAndClears(t *testing.T) {
 	}
 	if _, ok := cleared.DomainFailures[host]; ok {
 		t.Fatalf("config.json still holds %v after the clear", cleared.DomainFailures)
+	}
+}
+
+// A real download over a host that was marked clears the mark in config.json,
+// not only in the client snapshot, so a reloaded file stops steering the pool
+// away from a mirror that just worked.
+func TestDownloadClearsThePersistedMark(t *testing.T) {
+	clearDomainEnvironment(t)
+	server := newDownloadTestServer(t, []byte("book body"))
+	host := strings.TrimSuffix(strings.TrimPrefix(server.URL, "https://"), "/")
+
+	if err := config.UpdateConfig(func(c *config.Config) {
+		c.MarkDomainFailure(host, time.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	marked, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := marked.DomainFailures[host]; !ok {
+		t.Fatalf("config.json holds %v, want a mark for %s", marked.DomainFailures, host)
+	}
+
+	c := zlib.NewClient()
+	c.SetDomain(server.URL)
+	c.SetCookies(map[string]string{"remix_userid": "1", "remix_userkey": "key"})
+	applyDomainPool(c)
+
+	result, err := c.Download(server.URL+"/files/dune", t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	if _, err := os.Stat(result.FilePath); err != nil {
+		t.Fatalf("downloaded file %q: %v", result.FilePath, err)
+	}
+	if marks := c.DomainDemotions(); len(marks) != 0 {
+		t.Fatalf("marks = %v, want the mark gone", marks)
+	}
+
+	cleared, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cleared.DomainFailures[host]; ok {
+		t.Fatalf("config.json still holds %v after the download", cleared.DomainFailures)
 	}
 }
