@@ -52,13 +52,19 @@ func (a singleAttempt) Open(ctx context.Context) (*zlib.DownloadStream, error) {
 }
 
 // oneAccount is the source for a single saved account or a pinned --account.
-type oneAccount struct{ client *zlib.Client }
+type oneAccount struct {
+	client  *zlib.Client
+	account config.Account
+}
 
 func (s oneAccount) Start(ctx context.Context, ref string) (downloadAttempt, error) {
 	book, err := s.client.FetchBookContext(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
+	// The client may rotate while the download runs; recording it here is
+	// enough because the settle reads its domain when the command ends.
+	beginAccountDomainRun(s.client, s.account)
 	return singleAttempt{client: s.client, book: book}, nil
 }
 
@@ -212,15 +218,21 @@ func (a *poolAttempt) eachAccount(ctx context.Context, fn func(ctx context.Conte
 // including a cancelled context, is returned as it is: a network failure after
 // bytes reached the disk must not download the book a second time.
 //
-// With a single saved account fn runs once, with no probe and no wrapping, so
-// a one-account install behaves exactly as before.
+// With a single saved account fn runs once, with no probe and no wrapping: the
+// domain pool still rotates that account's client, and the domain it ends on is
+// remembered against the account.
 func (p *accountPool) do(ctx context.Context, first string, fn func(context.Context, *zlib.Client, string) error) error {
 	if len(p.accounts) == 0 {
 		return errNotLoggedIn
 	}
 	if len(p.accounts) == 1 {
 		a := p.accounts[0]
-		return fn(ctx, p.build(a), accountKey(a))
+		c := p.build(a)
+		if err := fn(ctx, c, accountKey(a)); err != nil {
+			return err
+		}
+		beginAccountDomainRun(c, a)
+		return nil
 	}
 
 	tried := make(map[string]bool, len(p.accounts))
@@ -229,8 +241,11 @@ func (p *accountPool) do(ctx context.Context, first string, fn func(context.Cont
 	attempt := func(a config.Account) bool {
 		key := accountKey(a)
 		tried[key] = true
-		err := fn(ctx, p.build(a), key)
+		c := p.build(a)
+		err := fn(ctx, c, key)
 		if err == nil {
+			// The download may have rotated: remember where it ended.
+			beginAccountDomainRun(c, a)
 			return true
 		}
 		failures = append(failures, key+": "+strings.TrimPrefix(err.Error(), "zlibrary: "))
@@ -415,7 +430,7 @@ func sourceFromSession(session config.Session, build func(config.Account) *zlib.
 	case 0:
 		return nil, errNotLoggedIn
 	case 1:
-		return oneAccount{client: build(accounts[0])}, nil
+		return oneAccount{client: build(accounts[0]), account: accounts[0]}, nil
 	default:
 		pool := newAccountPool(accounts)
 		pool.build = build
@@ -432,7 +447,7 @@ func pinnedSource(session config.Session, label string, build func(config.Accoun
 	accounts := session.SavedAccounts()
 	for _, a := range accounts {
 		if strings.EqualFold(a.DisplayLabel(), label) || strings.EqualFold(a.Label, label) {
-			return oneAccount{client: build(a)}, nil
+			return oneAccount{client: build(a), account: a}, nil
 		}
 	}
 	saved := make([]string, 0, len(accounts))

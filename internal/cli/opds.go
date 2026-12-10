@@ -506,4 +506,7 @@ func (s *opdsServer) download(w http.ResponseWriter, r *http.Request) {
 		// Headers are out; the client sees a truncated body. Nothing more to send.
 		s.logger.Warn("opds download interrupted", "error", redactURLs(safeText(err.Error())))
 	}
+	// The stream came from wherever the attempt rotated to; a server has no
+	// command end to settle at, so this request settles it.
+	_ = settleDomainRun()
 }

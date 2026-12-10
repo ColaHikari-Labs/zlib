@@ -757,6 +757,9 @@ func handleMCPDownloadBook(ctx context.Context, req *mcp.CallToolRequest, in mcp
 	if err != nil {
 		return nil, downloadResult{}, formatMCPError(err)
 	}
+	// The download may have rotated to another mirror; a server has no command
+	// end to settle at, so this call settles it.
+	_ = settleDomainRun()
 
 	path := dl.FilePath
 	if abs, err := filepath.Abs(path); err == nil {

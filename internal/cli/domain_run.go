@@ -25,6 +25,9 @@ type runDomain struct {
 	// Checks are the probe results the selection saw, so rotation can prefer
 	// the candidates that answered.
 	Checks []zlib.DomainCheck
+	// Retired is a saved domain the pool no longer offers, such as a removed
+	// mirror. It decides nothing; the reports name it so the change is visible.
+	Retired string
 }
 
 // modeText names how the domain was decided, for the doctor report. There is
@@ -41,11 +44,22 @@ func (d runDomain) modeText() string {
 }
 
 // startDomain is the domain a run starts from without touching the network:
-// the one the last run ended on. Automatic selection owns every other
-// decision, so there is nothing else to consult.
+// the one the last run ended on, while the pool still offers it. Automatic
+// selection owns every other decision, so there is nothing else to consult.
 func startDomain(session config.Session) runDomain {
 	domain := strings.TrimRight(strings.TrimSpace(session.Domain), "/")
-	return runDomain{Domain: domain, Remembered: domain != ""}
+	if domain == "" {
+		return runDomain{}
+	}
+	for _, candidate := range domainPool() {
+		if strings.TrimRight(strings.TrimSpace(candidate), "/") == domain {
+			return runDomain{Domain: domain, Remembered: true}
+		}
+	}
+	// The pool no longer offers the saved domain — a removed mirror, or one
+	// saved by an older version. SelectDomain would reject it too, so the run
+	// starts from a probe and the reports name the change.
+	return runDomain{Retired: domain}
 }
 
 // domainPool is the candidate list every run and the reports use. It is a
@@ -106,6 +120,10 @@ type domainRun struct {
 	client  *zlib.Client
 	session config.Session
 	choice  runDomain
+	// account is the saved account the client served, empty for the session
+	// client. A download run started from an account pool settles into that
+	// account's own Domain instead of the top-level one.
+	account string
 }
 
 // parseAllowedDomain validates a domain the user named, through a mirror entry
@@ -148,6 +166,15 @@ func beginDomainRun(client *zlib.Client, session config.Session, choice runDomai
 	currentRun = &domainRun{client: client, session: session, choice: choice}
 }
 
+// beginAccountDomainRun records the client that served an account download.
+// The domain it ends on belongs to that saved account, which is what the next
+// run's account pool reads.
+func beginAccountDomainRun(client *zlib.Client, account config.Account) {
+	domainRunMu.Lock()
+	defer domainRunMu.Unlock()
+	currentRun = &domainRun{client: client, account: accountKey(account)}
+}
+
 // settleDomainRun saves the domain the run ended on, so the next run starts
 // there instead of probing. Rotation may have moved it to another mirror.
 func settleDomainRun() error {
@@ -167,12 +194,41 @@ func settleDomainRun() error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	if run.account != "" {
+		return settleAccountDomain(session, run.account, final)
+	}
 	if session.Domain == final {
 		return nil
 	}
 	session.Domain = final
-	if err := saveSessionForDomain(session); err != nil {
-		return err
+	return saveSessionForDomain(session)
+}
+
+// settleAccountDomain writes the domain an account download ended on into that
+// account, and into the top-level fields when it is the active account. A run
+// that stayed on the account's domain writes nothing.
+func settleAccountDomain(session config.Session, key, final string) error {
+	if key == "" {
+		return nil
 	}
+	if active := session.ActiveAccount(); accountKey(active) == key {
+		if active.Domain == final {
+			return nil
+		}
+		session.Domain = final
+		return saveSessionForDomain(session)
+	}
+	for i, account := range session.Accounts {
+		if accountKey(account) != key {
+			continue
+		}
+		if account.Domain == final {
+			return nil
+		}
+		session.Accounts[i].Domain = final
+		return saveSessionForDomain(session)
+	}
+	// The account disappeared while the download ran; its domain has nowhere
+	// to go and the download itself succeeded.
 	return nil
 }
