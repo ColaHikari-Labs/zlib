@@ -59,51 +59,9 @@ checksum:
   extra_files:
     - glob: dist/mcpb/*.mcpb
 
-brews:
-  # Named zlib-cli because homebrew/core already ships a zlib formula; the
-  # installed binary stays zlib.
-  - name: zlib-cli
-    ids:
-      - zlib
-    repository:
-      owner: heartleo
-      name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    homepage: "https://github.com/heartleo/zlib"
-    description: "A CLI for Z-Library"
-    license: "MIT"
-    caveats: |
-      The Homebrew formula is now zlib-cli. For future installations, use:
-        brew install heartleo/tap/zlib-cli
-      The executable is still named zlib.
-    install: |
-      bin.install "zlib"
-    test: |
-      system "#{bin}/zlib", "--version"
-
-winget:
-  - name: zlib
-    package_identifier: heartleo.zlib
-    publisher: heartleo
-    publisher_url: "https://github.com/heartleo"
-    homepage: "https://github.com/heartleo/zlib"
-    short_description: "A CLI for Z-Library"
-    license: MIT
-    tags:
-      - z-library
-      - ebook
-      - terminal
-      - cli
-    repository:
-      owner: heartleo
-      name: winget-pkgs
-      token: "{{ .Env.WINGET_GITHUB_TOKEN }}"
-      pull_request:
-        enabled: true
-        base:
-          owner: microsoft
-          name: winget-pkgs
-          branch: master
+# No brews or winget: publishing those needs a tap repository and a PAT this
+# fork does not have, and an empty token fails the release after the assets are
+# already uploaded. The release ships archives and MCP bundles only.
 
 changelog:
   sort: asc
